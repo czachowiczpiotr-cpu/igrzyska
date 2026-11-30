@@ -197,3 +197,14 @@ begin
 end $$;
 drop trigger if exists ig_check_stake on ig_predictions;
 create trigger ig_check_stake before insert or update of stake, pick on ig_predictions for each row execute function ig_check_stake();
+
+-- Migracja 2026-11-30c (typy zamykają się 2 dni przed końcem wyzwania):
+alter table ig_duels add column if not exists ends_at timestamptz;
+drop policy if exists ig_pred_ins on ig_predictions;
+create policy ig_pred_ins on ig_predictions for insert with check (
+  user_id = auth.uid() and exists (select 1 from ig_duels d where d.id = duel_id and d.status <> 'done' and not d.tips_locked
+    and (d.ends_at is null or now() < d.ends_at - interval '2 days')));
+drop policy if exists ig_pred_upd on ig_predictions;
+create policy ig_pred_upd on ig_predictions for update using (user_id = auth.uid())
+  with check (user_id = auth.uid() and exists (select 1 from ig_duels d where d.id = duel_id and d.status <> 'done' and not d.tips_locked
+    and (d.ends_at is null or now() < d.ends_at - interval '2 days')));

@@ -1,4 +1,4 @@
-import { makeApi } from './api.js?v=17';
+import { makeApi } from './api.js?v=18';
 
 const api = await makeApi();
 function seenStart() { try { return localStorage.getItem('ig.seenStart') === '1'; } catch { return false; } }
@@ -23,9 +23,23 @@ const slug = (t) => t.normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/
 const toEmail = (id) => { id = id.trim(); if (id.includes('@')) return id.toLowerCase(); const s = slug(id); if (!s) throw new Error('Wpisz nazwę albo e-mail.'); return `${s}@${LOGIN_DOMAIN}`; };
 const loginName = (email = '') => (email.endsWith('@' + LOGIN_DOMAIN) ? email.split('@')[0] : email);
 const sub = (p) => (p?.nickname ? p.full_name : '');
-const TIP_CUTOFF_MIN = 10;
-const tipDeadline = (d) => (d?.starts_at ? new Date(new Date(d.starts_at).getTime() - TIP_CUTOFF_MIN * 60e3) : null);
+// Typy zamykają się 2 dni przed końcem wyzwania. Koniec: ręcznie w walce (ends_at) albo odczytany z zasad kategorii (najpóźniejsza data dd.mm).
+const TIP_CUTOFF_DAYS = 2;
+function parseEndDate(text) {
+  const now = new Date(); let best = null;
+  for (const m of String(text || '').matchAll(/(?<![\d.])(\d{1,2})\.(\d{1,2})(?:\.(\d{2,4}))?(?![\d])/g)) {
+    const dd = +m[1], mm = +m[2]; if (dd < 1 || dd > 31 || mm < 1 || mm > 12) continue;
+    let y = m[3] ? (+m[3] < 100 ? 2000 + +m[3] : +m[3]) : now.getFullYear();
+    if (!m[3] && mm < now.getMonth() + 1 - 6) y++;
+    const t = new Date(y, mm - 1, dd, 23, 59); if (!best || t > best) best = t;
+  }
+  return best;
+}
+const catEnd = (cid) => { const c = S.data.categories.find((x) => x.id === cid); return c ? parseEndDate(`${c.name}\n${c.description || ''}`) : null; };
+const duelEnd = (d) => (d?.ends_at ? new Date(d.ends_at) : null);
+const tipDeadline = (d) => { const e = duelEnd(d); return e ? new Date(e.getTime() - TIP_CUTOFF_DAYS * 864e5) : null; };
 const canTipOn = (d) => d && d.status !== 'done' && !d.tips_locked && d.p1 && d.p2 && !(tipDeadline(d) && Date.now() >= tipDeadline(d));
+const fmtDay = (iso) => (iso ? new Date(iso).toLocaleDateString('pl-PL', { weekday: 'short', day: 'numeric', month: 'numeric' }) : '');
 const fmtTime = (iso) => { if (!iso) return ''; const t = new Date(iso); return t.toLocaleString('pl-PL', { weekday: 'short', day: 'numeric', month: 'numeric', hour: '2-digit', minute: '2-digit' }); };
 const toLocalInput = (iso) => { if (!iso) return ''; const t = new Date(iso); const z = (n) => String(n).padStart(2, '0'); return `${t.getFullYear()}-${z(t.getMonth() + 1)}-${z(t.getDate())}T${z(t.getHours())}:${z(t.getMinutes())}`; };
 const firstTab = () => (showR1() ? 'runda1' : 'drabinka');
@@ -41,7 +55,7 @@ function coinsOf(uid, excludeDuel) {
   }
   return { free, inPlay, total: free + inPlay, won, lost };
 }
-const coinFmt = (n) => `${Number(n).toLocaleString('pl-PL')} 🪙`;
+const coinFmt = (n) => `${Number(n).toLocaleString('pl-PL')} 💰`;
 function tipRanking() {
   const ids = [...new Set(S.data.predictions.map((p) => p.user_id))];
   return ids.map((id) => ({ p: P(id), ...coinsOf(id) })).filter((r) => r.p).sort((a, b) => b.total - a.total || b.won - a.won);
@@ -55,7 +69,7 @@ function tipControls(d) {
   const val = mine?.stake || Math.min(100, max);
   const btn = (pid) => `<button class="btn ${mine?.pick === pid ? 'btn-gold' : 'ghost'} tip-pick" data-act="tip" data-id="${d.id}" data-pick="${pid}">${av(P(pid), 'xs')}<span>${esc(nm(P(pid)))}</span></button>`;
   return `<div class="tip-ctl">
-    <div class="stake-row"><label class="stake-in"><input type="number" name="stake" min="1" max="${max}" step="1" value="${val}" inputmode="numeric" aria-label="Stawka"><span>🪙</span></label>
+    <div class="stake-row"><label class="stake-in"><input type="number" name="stake" min="1" max="${max}" step="1" value="${val}" inputmode="numeric" aria-label="Stawka"><span>💰</span></label>
       <span class="chips">${[50, 100, 250].filter((v) => v <= max).map((v) => `<button type="button" class="chip" data-act="stake-set" data-v="${v}">${v}</button>`).join('')}<button type="button" class="chip" data-act="stake-set" data-v="${max}">Wszystko</button></span></div>
     <div class="tip-btns">${btn(d.p1)}${btn(d.p2)}</div>
     <span class="muted small">${mine ? `✓ ${coinFmt(mine.stake)} na ${esc(nm(P(mine.pick)))} → trafisz: +${coinFmt(mine.stake)}` : `Masz ${coinFmt(max)} do postawienia. Kliknij, na kogo stawiasz.`}</span>
@@ -123,6 +137,12 @@ async function refresh() {
     S.user = await api.session();
     S.admin = S.user ? await api.isAdmin() : false;
     S.me = S.user ? P(S.user.id) || null : null;
+    if (S.admin && !S.endsFilled) {
+      S.endsFilled = true;
+      const todo = S.data.duels.filter((d) => d.category_id && !d.ends_at && d.status !== 'done' && catEnd(d.category_id));
+      for (const d of todo) { try { await api.update('duels', { id: d.id }, { ends_at: catEnd(d.category_id).toISOString() }); } catch (e) { console.warn(e); } }
+      if (todo.length) S.data = await api.load();
+    }
     if (S.user && !S.me && S.user.meta?.ig_full_name && !S.creatingProfile && !S.profileFailed) {
       S.creatingProfile = true;
       try {
@@ -180,7 +200,7 @@ function duelMini(d, labels = []) {
   return `<button class="duel-mini spot ${d.status}" data-act="duel" data-id="${d.id}">
     ${row(a, d.p1, d.score1, labels[0])}${row(b, d.p2, d.score2, labels[1])}
     <div class="dm-foot">${isBye(d) && d.status === 'done' ? '<span class="muted">Awans bez walki</span>' : !d.p1 && !d.p2 ? `<span class="muted">${S.admin ? 'kliknij, żeby wpisać osoby' : 'czeka na zawodników'}</span>` : c ? `<span class="cat-chip">${esc(c.emoji || '•')} ${esc(c.name)}</span>` : '<span class="muted">Kategoria: ?</span>'}
-    ${d.proof_url ? '<span title="jest zdjęcie">📷</span>' : ''}${d.status === 'live' ? '<span class="live-tag">TRWA</span>' : d.status === 'pending' && (d.starts_at || d.when_at) ? `<span class="muted">${esc(d.starts_at ? fmtTime(d.starts_at) : d.when_at)}</span>` : ''}</div>
+    ${d.proof_url ? '<span title="jest zdjęcie">📷</span>' : ''}${d.status === 'live' ? '<span class="live-tag">TRWA</span>' : d.status !== 'done' && d.ends_at ? `<span class="muted">do ${esc(fmtDay(d.ends_at))}</span>` : d.status === 'pending' && d.when_at ? `<span class="muted">${esc(d.when_at)}</span>` : ''}</div>
   </button>`;
 }
 
@@ -196,7 +216,7 @@ function viewStart() {
     ['Załóż konto', 'Nazwa i hasło wystarczą, mail jest opcjonalny. Bez konta też możesz wszystko oglądać.'],
     ['1. runda', `${ps.length || 12} zawodników, pojedynki 1 na 1 w kategoriach wymyślonych przez organizatorów — od ciasta po liczbę kroków.`],
     ['Drabinka', 'Zwycięzcy 1. rundy i 2 osoby, które wrócą (jak? na razie tajemnica), grają puchar: ćwierćfinały, półfinały, finał. Przegrany odpada.'],
-    ['Obstawiaj', `Każdy dostaje ${START_COINS} monet. Stawiasz ile chcesz: trafisz — stawka wraca podwójnie, nie trafisz — przepada. Typy zamykają się ${TIP_CUTOFF_MIN} min przed startem walki.`],
+    ['Obstawiaj', `Każdy dostaje ${START_COINS} monet. Stawiasz ile chcesz: trafisz — stawka wraca podwójnie, nie trafisz — przepada. Typy zamykają się ${TIP_CUTOFF_DAYS} dni przed końcem wyzwania.`],
     ['Dwie korony', 'Na koniec ogłaszamy Mistrza Igrzysk i Mistrza Typowania.'],
   ];
   return `
@@ -292,7 +312,7 @@ function finals(champ) {
 function featured(d) {
   const a = P(d.p1), b = P(d.p2), c = C(d.category_id), r = R(d.round_id);
   return `<section class="featured spot ${d.status}" data-act="duel" data-id="${d.id}" role="button" tabindex="0">
-    <div class="ft-top"><span class="eyebrow">${d.status === 'live' ? '<span class="live-tag">TRWA</span>' : 'Czeka'} · ${esc(r?.name || '')}</span><span class="muted small">${d.starts_at ? 'start ' + esc(fmtTime(d.starts_at)) : esc(d.when_at || '')}</span></div>
+    <div class="ft-top"><span class="eyebrow">${d.status === 'live' ? '<span class="live-tag">TRWA</span>' : 'Czeka'} · ${esc(r?.name || '')}</span><span class="muted small">${d.ends_at ? 'koniec ' + esc(fmtDay(d.ends_at)) : esc(d.when_at || '')}</span></div>
     <div class="vs">
       <div class="vs-side">${av(a, 'lg')}<b>${esc(nm(a))}</b><small>${esc(sub(a))}</small></div>
       <div class="vs-mid"><span>VS</span></div>
@@ -359,7 +379,7 @@ function viewTips() {
   const open = rounds().flatMap((r) => duelsOf(r.id)).filter(canTipOn);
   return `<section class="block">
     <div class="block-head"><h2>Typy</h2></div>
-    <p class="lead small">Każdy zaczyna z ${coinFmt(START_COINS)}. Wybierz stawkę i kliknij, kto wygra: trafisz — stawka wraca podwójnie, nie trafisz — przepada. Typy zamykają się ${TIP_CUTOFF_MIN} min przed startem walki. Na koniec ten z największą liczbą monet zostaje Mistrzem Typowania.</p>
+    <p class="lead small">Każdy zaczyna z ${coinFmt(START_COINS)}. Wybierz stawkę i kliknij, kto wygra: trafisz — stawka wraca podwójnie, nie trafisz — przepada. Typy zamykają się ${TIP_CUTOFF_DAYS} dni przed końcem wyzwania (termin z zasad). Na koniec ten z największą liczbą monet zostaje Mistrzem Typowania.</p>
     ${S.user ? (() => { const c = coinsOf(S.user.id); return `<div class="wallet spot"><div><span class="eyebrow">Twoje monety</span><b>${coinFmt(c.free)}</b></div><div><span class="eyebrow">W grze</span><b>${coinFmt(c.inPlay)}</b></div><div><span class="eyebrow">Razem</span><b>${coinFmt(c.total)}</b></div></div>`; })() : ''}
     ${rows.length ? `<div class="typer-lead spot">${av(rows[0].p, 'md')}<div><span class="eyebrow">${champion() ? 'Mistrz Typowania' : 'Prowadzi w typowaniu'}</span><b>${esc(nm(rows[0].p))}</b></div><b class="tl-pts">${coinFmt(rows[0].total)}</b></div>` : ''}
     <h3 class="sub-h">Do obstawienia</h3>
@@ -370,7 +390,7 @@ function viewTips() {
         <div class="tc-top"><span class="eyebrow">${esc(R(d.round_id)?.name || '')}${c ? ' · ' + esc((c.emoji || '') + ' ' + c.name) : ''}</span><button class="link" data-act="duel" data-id="${d.id}">szczegóły</button></div>
         ${S.user ? '' : `<div class="tc-names"><b>${esc(nm(P(d.p1)))}</b><span class="muted">vs</span><b>${esc(nm(P(d.p2)))}</b></div>`}
         ${tipControls(d)}
-        <span class="muted small">${dl ? `typy do ${esc(fmtTime(dl.toISOString()))}` : 'typy otwarte do startu walki'}</span>
+        <span class="muted small">${dl ? `typy do ${esc(fmtTime(dl.toISOString()))}` : 'brak terminu w zasadach — typy otwarte, dopóki admin nie ustawi końca'}</span>
       </div>`;
     }).join('')}</div>` : '<div class="empty spot"><p class="muted">Teraz nie ma walk do obstawienia.</p></div>'}
     <h3 class="sub-h">Ranking typerów</h3>
@@ -502,7 +522,7 @@ function duelModal(d) {
   const pct1 = tot ? Math.round((n1 / tot) * 100) : 50;
   const side = (p, pid, score) => `<div class="vs-side ${d.status === 'done' && d.winner === pid ? 'winner' : d.status === 'done' && d.winner ? 'loser' : ''}">${d.status === 'done' && d.winner === pid ? '<span class="crown big">♛</span>' : ''}${av(p, 'lg')}<b>${pid ? esc(nm(p)) : isBye(d) && d.status === 'done' ? 'wolny los' : 'do ustalenia'}</b><small>${esc(sub(p))}</small>${score ? `<span class="score">${esc(score)}</span>` : ''}</div>`;
   const canTip = S.user && canTipOn(d);
-  return `<p class="eyebrow">${esc(r?.name || '')} · ${d.status === 'live' ? '<span class="live-tag">TRWA</span>' : d.status === 'done' ? 'Zakończony' : 'Oczekuje'}${d.starts_at ? ' · start ' + esc(fmtTime(d.starts_at)) : ''}${d.when_at ? ' · ' + esc(d.when_at) : ''}</p>
+  return `<p class="eyebrow">${esc(r?.name || '')} · ${d.status === 'live' ? '<span class="live-tag">TRWA</span>' : d.status === 'done' ? 'Zakończony' : 'Oczekuje'}${d.ends_at ? ' · koniec ' + esc(fmtDay(d.ends_at)) : ''}${d.when_at ? ' · ' + esc(d.when_at) : ''}</p>
   <div class="vs modal-vs">${side(a, d.p1, d.score1)}<div class="vs-mid"><span>VS</span></div>${side(b, d.p2, d.score2)}</div>
   <div class="cat-box" id="cat-box">${c ? `<span class="cat-big">${esc(c.emoji || '◆')}</span><div><b>${esc(c.name)}</b>${c.description ? `<p>${esc(c.description)}</p>` : ''}</div>` : `<span class="cat-big">?</span><div><b>Kategoria jeszcze nie wylosowana</b></div>`}</div>
   ${d.note ? `<p class="note">${esc(d.note)}</p>` : ''}
@@ -528,7 +548,7 @@ function duelAdmin(d) {
     <div class="two cat-row"><label>Kategoria<select name="category_id" id="cat-sel">${catOpts}</select></label><button type="button" class="btn ghost" data-act="roll-cat">🎲 Losuj</button></div>
     <label>…albo wpisz konkurencję <span class="muted">(np. wylosowaną wcześniej — doda się do listy kategorii)</span><input name="new_cat" maxlength="80" placeholder="np. 🎂 Kto upiecze lepsze ciasto"></label>
     <label class="check"><input type="checkbox" name="tips_locked" ${d.tips_locked ? 'checked' : ''}> Zamknij typowanie</label>
-    <div class="two"><label>Start walki <span class="muted">(typy zamkną się ${TIP_CUTOFF_MIN} min wcześniej)</span><input type="datetime-local" name="starts_at" value="${toLocalInput(d.starts_at)}"></label><label>Gdzie / dopisek<input name="when_at" maxlength="40" value="${esc(d.when_at || '')}" placeholder="np. u Olka"></label></div>
+    <div class="two"><label>Koniec wyzwania <span class="muted">(typy zamkną się ${TIP_CUTOFF_DAYS} dni wcześniej; puste = z zasad kategorii${catEnd(d.category_id) ? ': ' + esc(fmtDay(catEnd(d.category_id).toISOString())) : ''})</span><input type="date" name="ends_at" value="${d.ends_at ? toLocalInput(d.ends_at).slice(0, 10) : ''}"></label><label>Gdzie / dopisek<input name="when_at" maxlength="40" value="${esc(d.when_at || '')}" placeholder="np. u Olka"></label></div>
     <label>Zdjęcie do wyniku <span class="muted">(opcjonalnie, np. screen)</span><input type="file" name="proof" accept="image/*"></label>
     ${d.proof_url ? `<div class="proof-row"><img src="${esc(d.proof_url)}" alt=""><label class="check"><input type="checkbox" name="remove_proof"> Usuń zdjęcie</label></div>` : ''}
     <label>Notatka<textarea name="note" rows="2" maxlength="300">${esc(d.note || '')}</textarea></label>
@@ -638,7 +658,7 @@ document.addEventListener('click', async (e) => {
     const ds = duelsOf(id).filter((d) => d.p1 && d.p2 && !d.category_id); const pool = shuffle(freeCats());
     if (!ds.length) return toast('Wszystkie walki w tej rundzie mają już kategorię.');
     if (!pool.length) return toast('Brak wolnych kategorii — dodaj je w zakładce Kategorie.', 'err');
-    return act(async () => { for (const d of ds) { const c = pool.shift(); if (!c) break; await api.update('duels', { id: d.id }, { category_id: c.id }); } }, 'Kategorie wylosowane');
+    return act(async () => { for (const d of ds) { const c = pool.shift(); if (!c) break; await api.update('duels', { id: d.id }, { category_id: c.id, ends_at: d.ends_at || catEnd(c.id)?.toISOString() || null }); } }, 'Kategorie wylosowane');
   }
   if (a === 'round-start') { const ds = duelsOf(id).filter((d) => d.status === 'pending' && d.p1 && d.p2); if (!ds.length) return toast('Nie ma walk do startu.'); return act(async () => { for (const d of ds) await api.update('duels', { id: d.id }, { status: 'live' }); }, `Wystartowało: ${ds.length}`); }
   if (a === 'round-add') { try { const [d] = await api.insert('duels', { round_id: id, ord: Math.max(-1, ...duelsOf(id).map((x) => x.ord)) + 1, status: 'pending' }); await refresh(); S.modal = { type: 'duel', id: d.id }; render(); } catch (err) { toast(err.message, 'err'); } return; }
@@ -707,7 +727,7 @@ document.addEventListener('submit', async (e) => {
     }
     if (k === 'duel') {
       const n = (x) => x || null;
-      const patch = { status: v.status, p1: n(v.p1), p2: n(v.p2), score1: n(v.score1.trim()), score2: n(v.score2.trim()), winner: n(v.winner), category_id: n(v.category_id), when_at: n(v.when_at.trim()), starts_at: v.starts_at ? new Date(v.starts_at).toISOString() : null, note: n(v.note.trim()), tips_locked: !!v.tips_locked, updated_at: new Date().toISOString() };
+      const patch = { status: v.status, p1: n(v.p1), p2: n(v.p2), score1: n(v.score1.trim()), score2: n(v.score2.trim()), winner: n(v.winner), category_id: n(v.category_id), when_at: n(v.when_at.trim()), ends_at: null, note: n(v.note.trim()), tips_locked: !!v.tips_locked, updated_at: new Date().toISOString() };
       if (patch.winner && ![patch.p1, patch.p2].includes(patch.winner)) patch.winner = null;
       if (v.new_cat?.trim()) {
         const nc = parseCatLine(v.new_cat.trim());
@@ -715,6 +735,7 @@ document.addEventListener('submit', async (e) => {
         patch.category_id = ex ? ex.id : (await api.insert('categories', nc))[0].id;
       }
       if (patch.status === 'done' && !patch.winner) throw new Error('Wybierz zwycięzcę, żeby zakończyć pojedynek.');
+      { const e = v.ends_at ? new Date(v.ends_at + 'T23:59') : catEnd(patch.category_id); patch.ends_at = e ? e.toISOString() : null; }
       if (v.remove_proof) patch.proof_url = null;
       if (v.proof && v.proof.size) { toast('Wysyłam zdjęcie…'); patch.proof_url = await api.uploadProof(f.dataset.id, await shrinkImage(v.proof)); }
       const old = { ...D(f.dataset.id) };
@@ -840,7 +861,7 @@ async function saveDraft() {
     const isBr = dr.bracket ?? (!bracketRounds().length && isPow2(ids.length) && ids.length >= 2 && !dr.source.startsWith('l:'));
     const [round] = await api.insert('rounds', isBr ? { name: dr.name.trim(), ord, bracket: true } : { name: dr.name.trim(), ord });
     await api.insert('duels', dr.pairs.map((p, i) => p[1]
-      ? { round_id: round.id, ord: i, p1: p[0], p2: p[1], category_id: p[2], status: dr.start === 'pending' ? 'pending' : 'live' }
+      ? { round_id: round.id, ord: i, p1: p[0], p2: p[1], category_id: p[2], ends_at: catEnd(p[2])?.toISOString() || null, status: dr.start === 'pending' ? 'pending' : 'live' }
       : { round_id: round.id, ord: i, p1: p[0], p2: null, status: 'done', winner: p[0], note: 'Wolny los — awans bez walki.' }));
     S.draft = null; toast(`${round.name} gotowa!`); location.hash = '#/arena'; await refresh();
   } catch (e) { toast(e.message, 'err'); }

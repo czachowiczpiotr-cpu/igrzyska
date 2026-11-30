@@ -2,7 +2,7 @@
 const TABLES = ['profiles', 'categories', 'rounds', 'duels', 'predictions'];
 const uid = () => (crypto.randomUUID ? crypto.randomUUID() : 'id-' + Math.random().toString(36).slice(2) + Date.now());
 
-const tipOpen = (d) => !!d && d.status !== 'done' && !d.tips_locked && !(d.starts_at && Date.now() >= new Date(d.starts_at).getTime() - 10 * 60e3);
+const tipOpen = (d) => !!d && d.status !== 'done' && !d.tips_locked && !(d.ends_at && Date.now() >= new Date(d.ends_at).getTime() - 2 * 864e5);
 function matches(row, m) { return Object.entries(m).every(([k, v]) => row[k] === v); }
 
 /* ---------------- Supabase ---------------- */
