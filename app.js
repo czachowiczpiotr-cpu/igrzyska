@@ -1,4 +1,4 @@
-import { makeApi } from './api.js?v=14';
+import { makeApi } from './api.js?v=15';
 
 const api = await makeApi();
 function seenStart() { try { return localStorage.getItem('ig.seenStart') === '1'; } catch { return false; } }
@@ -313,7 +313,7 @@ function viewCategories() {
   const usedIn = (cid) => S.data.duels.filter((d) => d.category_id === cid);
   return `<section class="block">
     <div class="block-head"><h2>Kategorie <span class="muted">${S.data.categories.length}</span></h2>
-      ${S.admin ? `<div class="row-gap"><button class="btn ghost sm" data-act="cat-bulk">Wklej listę</button><button class="btn btn-gold sm" data-act="cat-new">+ Dodaj</button></div>` : ''}</div>
+      ${S.admin ? `<div class="row-gap">${S.data.categories.some((c) => !usedCatIds().has(c.id)) ? `<button class="btn ghost sm danger" data-act="cat-clear">Usuń nieużyte (${S.data.categories.filter((c) => !usedCatIds().has(c.id)).length})</button>` : ''}<button class="btn ghost sm" data-act="cat-bulk">Wklej listę</button><button class="btn btn-gold sm" data-act="cat-new">+ Dodaj</button></div>` : ''}</div>
     <div class="seg">${[['all', 'Wszystkie'], ['free', 'Do wylosowania'], ['used', 'Rozegrane']].map(([k, l]) => `<button class="${f === k ? 'on' : ''}" data-act="cat-filter" data-f="${k}">${l}</button>`).join('')}</div>
     ${list.length ? `<div class="grid cats">${list.map((c) => {
       const ds = usedIn(c.id);
@@ -449,7 +449,7 @@ function modalHtml() {
   if (m.type === 'profile-setup') body = `<h2>Jeszcze jedno</h2><p class="muted">Jak mamy cię wyświetlać?</p><form class="form" data-form="profile"><label>Nazwa<input name="full_name" required maxlength="40"></label><button class="btn btn-gold">Gotowe</button></form>`;
   if (m.type === 'duel') body = duelModal(D(m.id));
   if (m.type === 'cat') body = catModal(m.id ? C(m.id) : null);
-  if (m.type === 'cat-bulk') body = `<h2>Wklej listę kategorii</h2><p class="muted small">Jedna kategoria w linii. Format: <code>emoji Nazwa — opis</code> (emoji i opis opcjonalne).</p><form class="form" data-form="cat-bulk"><textarea name="txt" rows="10" placeholder="🎂 Kto upiecze lepsze ciasto — ocenia jury&#10;👟 Kto zrobi więcej kroków — w ciągu jednego dnia"></textarea><button class="btn btn-gold">Dodaj wszystkie</button></form>`;
+  if (m.type === 'cat-bulk') body = `<h2>Wklej listę kategorii</h2><p class="muted small">Każda kategoria zaczyna się od linii <code>NAZWA - opis</code> (nazwa wielkimi literami). Linijki pod nią to dalsze zasady. Możesz też oddzielać kategorie pustą linią.</p><form class="form" data-form="cat-bulk"><textarea name="txt" rows="12" data-act="bulk-preview" placeholder="KROKI - Liczymy kroki przez 3 dni.&#10;Wygrywa osoba z większą liczbą kroków.&#10;&#10;WIEŻA - Zbudujcie jak najwyższą wieżę."></textarea><div class="bulk-prev" id="bulk-prev"></div><button class="btn btn-gold">Dodaj</button></form>`;
   if (m.type === 'newpass') body = `<h2>Ustaw nowe hasło</h2><form class="form" data-form="password"><label>Nowe hasło<input name="password" type="password" minlength="6" required autocomplete="new-password"></label><button class="btn btn-gold">Zapisz</button></form>`;
   if (!body) return '';
   return `<div class="modal-bg" data-act="close-bg"><div class="modal ${m.type === 'duel' ? 'wide' : ''}" role="dialog" aria-modal="true"><button class="x" data-act="close" aria-label="Zamknij">✕</button>${body}</div></div>`;
@@ -560,6 +560,11 @@ document.addEventListener('click', async (e) => {
   if (a === 'cat-new') { S.modal = { type: 'cat' }; return render(); }
   if (a === 'cat-edit') { S.modal = { type: 'cat', id }; return render(); }
   if (a === 'cat-bulk') { S.modal = { type: 'cat-bulk' }; return render(); }
+  if (a === 'cat-clear') {
+    const ids = S.data.categories.filter((c) => !usedCatIds().has(c.id)).map((c) => c.id);
+    if (!ids.length || !confirm(`Usunąć ${plural(ids.length, 'kategorię', 'kategorie', 'kategorii')}, które nie są przypisane do żadnej walki? Tego nie da się cofnąć.`)) return;
+    return act(async () => { for (const id of ids) await api.remove('categories', { id }); }, 'Usunięto nieużyte kategorie');
+  }
   if (a === 'logout') { await api.signOut(); S.modal = null; location.hash = '#/arena'; return refresh(); }
   if (a === 'forgot') {
     const email = app.querySelector('[data-form="signin"] [name="email"]').value.trim();
@@ -611,7 +616,12 @@ document.addEventListener('change', (e) => {
   if (a === 'toggle-player') act(() => api.update('profiles', { id: t.dataset.id }, { is_player: t.checked }), t.checked ? 'Dodano do zawodników' : 'Przeniesiono do kibiców').then(() => { if (S.draft) { S.draft.pool = new Set(poolFor(S.draft.source)); render(); } });
   if (t.closest?.('.seg') && t.type === 'radio') { t.closest('.seg').querySelectorAll('label').forEach((l) => l.classList.toggle('on', l.contains(t))); }
 });
-document.addEventListener('input', (e) => { if (e.target.dataset?.act === 'draft-name') { const dr = ensureDraft(); dr.name = e.target.value; dr.named = true; } });
+document.addEventListener('input', (e) => {
+  if (e.target.dataset?.act === 'bulk-preview') {
+    const rows = parseCatList(e.target.value), box = document.getElementById('bulk-prev');
+    if (box) box.innerHTML = rows.length ? `<b>Rozpoznano: ${plural(rows.length, 'kategoria', 'kategorie', 'kategorii')}</b><ol>${rows.map((r) => `<li><b>${esc(r.name)}</b>${r.description ? `<span class="muted"> — ${plural(r.description.split('\n').length, 'linijka', 'linijki', 'linijek')} zasad</span>` : ''}</li>`).join('')}</ol>` : '';
+    return;
+  } if (e.target.dataset?.act === 'draft-name') { const dr = ensureDraft(); dr.name = e.target.value; dr.named = true; } });
 
 document.addEventListener('submit', async (e) => {
   const f = e.target.closest('[data-form]'); if (!f) return;
@@ -647,7 +657,7 @@ document.addEventListener('submit', async (e) => {
       S.modal = null; toast('Zapisano'); await refresh();
     }
     if (k === 'cat-bulk') {
-      const rows = v.txt.split('\n').map((l) => l.trim()).filter(Boolean).map(parseCatLine).filter((r) => r.name);
+      const rows = parseCatList(v.txt);
       if (!rows.length) throw new Error('Pusta lista.');
       await api.insert('categories', rows); S.modal = null; toast(`Dodano ${rows.length} kategorii`); await refresh();
     }
@@ -677,6 +687,29 @@ document.addEventListener('submit', async (e) => {
   } catch (err) { toast(err.message || String(err), 'err'); }
   done();
 });
+
+// Lista kategorii: nowa kategoria od linii „NAZWA - opis” (nazwa bez małych liter) albo po pustej linii.
+function parseCatList(txt) {
+  const lines = String(txt || '').replace(/\r/g, '').split('\n');
+  const SEP = /\s+[—–-]\s+/;
+  const isHead = (l) => { const m = l.split(SEP); return m.length > 1 && m[0].length <= 60 && /\p{Lu}/u.test(m[0]) && !/\p{Ll}/u.test(m[0]); };
+  const headMode = lines.some((l) => isHead(l.trim()));
+  const blankMode = !headMode && lines.some((l, i) => !l.trim() && i > 0 && i < lines.length - 1);
+  const out = []; let cur = null, prevBlank = true;
+  for (const raw of lines) {
+    const l = raw.trim();
+    if (!l) { prevBlank = true; continue; }
+    const start = headMode ? isHead(l) || !cur : blankMode ? prevBlank : true;
+    if (start) { const c = parseCatLine(l); cur = { ...c, extra: [] }; out.push(cur); }
+    else cur.extra.push(l);
+    prevBlank = false;
+  }
+  return out.map((c) => {
+    const name = c.name === c.name.toUpperCase() && /\p{Lu}/u.test(c.name) ? c.name.charAt(0) + c.name.slice(1).toLowerCase() : c.name;
+    const desc = [c.description, ...c.extra].filter(Boolean).join('\n').slice(0, 2000) || null;
+    return { emoji: c.emoji, name: name.slice(0, 80), description: desc };
+  }).filter((c) => c.name);
+}
 
 function parseCatLine(l) {
   const m = l.match(/^(\p{Extended_Pictographic}[\p{Extended_Pictographic}‍️\p{Emoji_Modifier}]*)?\s*(.+)$/u);
