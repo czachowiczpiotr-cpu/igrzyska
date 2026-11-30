@@ -394,3 +394,18 @@ input[type=file] { padding: 9px; font-size: 14px; }
 .chip:hover { color: var(--tx); border-color: rgba(246,196,83,.5); }
 .tip-pick span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 @media (max-width: 760px) { .wallet b { font-size: 15px; } }
+/* v7: historia typów */
+.wallet[data-act] { cursor: pointer; position: relative; padding-bottom: 30px; }
+.wallet-more { position: absolute; left: 16px; bottom: 9px; font-size: 12px; color: var(--gold); }
+.wallet.in-modal { border: 1px solid rgba(246,196,83,.3); border-radius: 14px; margin: 14px 0 8px; background: rgba(246,196,83,.04); }
+.rank li[data-act] { cursor: pointer; }
+.rank li[data-act]:hover { border-color: var(--line2); }
+.bet-list { display: grid; gap: 6px; }
+.bet-row { display: flex; justify-content: space-between; gap: 12px; align-items: center; padding: 10px 12px; border-radius: 12px; background: var(--bg2); border: 1px solid var(--line); text-align: left; width: 100%; }
+.bet-row > div { display: flex; flex-direction: column; min-width: 0; }
+.bet-row b { font-size: 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bet-r { align-items: flex-end; text-align: right; flex: none; }
+.delta { font: 700 15px var(--display); }
+.delta.plus { color: var(--green); }
+.delta.minus { color: #ff8080; }
+.bet-row.start { background: transparent; border-style: dashed; }

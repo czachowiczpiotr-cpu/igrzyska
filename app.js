@@ -1,4 +1,4 @@
-import { makeApi } from './api.js?v=18';
+import { makeApi } from './api.js?v=19';
 
 const api = await makeApi();
 function seenStart() { try { return localStorage.getItem('ig.seenStart') === '1'; } catch { return false; } }
@@ -380,7 +380,7 @@ function viewTips() {
   return `<section class="block">
     <div class="block-head"><h2>Typy</h2></div>
     <p class="lead small">Każdy zaczyna z ${coinFmt(START_COINS)}. Wybierz stawkę i kliknij, kto wygra: trafisz — stawka wraca podwójnie, nie trafisz — przepada. Typy zamykają się ${TIP_CUTOFF_DAYS} dni przed końcem wyzwania (termin z zasad). Na koniec ten z największą liczbą monet zostaje Mistrzem Typowania.</p>
-    ${S.user ? (() => { const c = coinsOf(S.user.id); return `<div class="wallet spot"><div><span class="eyebrow">Twoje monety</span><b>${coinFmt(c.free)}</b></div><div><span class="eyebrow">W grze</span><b>${coinFmt(c.inPlay)}</b></div><div><span class="eyebrow">Razem</span><b>${coinFmt(c.total)}</b></div></div>`; })() : ''}
+    ${S.user ? (() => { const c = coinsOf(S.user.id); return `<div class="wallet spot" data-act="bets" data-id="${S.user.id}" role="button" tabindex="0" title="Historia twoich typów"><div><span class="eyebrow">Twoje monety</span><b>${coinFmt(c.free)}</b></div><div><span class="eyebrow">W grze</span><b>${coinFmt(c.inPlay)}</b></div><div><span class="eyebrow">Razem</span><b>${coinFmt(c.total)}</b></div><span class="wallet-more">historia typów →</span></div>`; })() : ''}
     ${rows.length ? `<div class="typer-lead spot">${av(rows[0].p, 'md')}<div><span class="eyebrow">${champion() ? 'Mistrz Typowania' : 'Prowadzi w typowaniu'}</span><b>${esc(nm(rows[0].p))}</b></div><b class="tl-pts">${coinFmt(rows[0].total)}</b></div>` : ''}
     <h3 class="sub-h">Do obstawienia</h3>
     ${open.length ? `<div class="grid tips-list">${open.map((d) => {
@@ -394,7 +394,7 @@ function viewTips() {
       </div>`;
     }).join('')}</div>` : '<div class="empty spot"><p class="muted">Teraz nie ma walk do obstawienia.</p></div>'}
     <h3 class="sub-h">Ranking typerów</h3>
-    ${rows.length ? `<ol class="rank">${rows.map((r, i) => `<li class="spot ${S.user?.id === r.p.id ? 'me' : ''}"><span class="rk">${i + 1}</span>${av(r.p, 'sm')}<span class="rn">${esc(nm(r.p))}</span><span class="muted small">${r.won}/${r.won + r.lost} trafionych${r.inPlay ? ` · ${coinFmt(r.inPlay)} w grze` : ''}</span><b>${coinFmt(r.total)}</b></li>`).join('')}</ol>`
+    ${rows.length ? `<ol class="rank">${rows.map((r, i) => `<li class="spot ${S.user?.id === r.p.id ? 'me' : ''}" data-act="bets" data-id="${r.p.id}" role="button" tabindex="0"><span class="rk">${i + 1}</span>${av(r.p, 'sm')}<span class="rn">${esc(nm(r.p))}</span><span class="muted small">${r.won}/${r.won + r.lost} trafionych${r.inPlay ? ` · ${coinFmt(r.inPlay)} w grze` : ''}</span><b>${coinFmt(r.total)}</b></li>`).join('')}</ol>`
     : `<div class="empty spot"><p class="muted">Ranking pojawi się po pierwszych typach.</p></div>`}
   </section>`;
 }
@@ -410,6 +410,7 @@ function viewProfile() {
       <button class="btn btn-gold">Zapisz</button>
     </form>
     <form class="form" data-form="password"><label>Nowe hasło<input name="password" type="password" minlength="6" required autocomplete="new-password"></label><button class="btn ghost">Zmień hasło</button></form>
+    <button class="btn ghost" data-act="bets" data-id="${S.user.id}">💰 Moje typy i monety</button>
     <button class="btn ghost danger" data-act="logout">Wyloguj się</button>
   </section>`;
 }
@@ -492,6 +493,27 @@ function pairEditor(pr, i) {
   return `<div class="pair edit"><span class="pn">${i + 1}</span><select data-act="pair-sel" data-i="${i}" data-k="0">${pOpts(pr[0], '— wybierz —')}</select><span class="muted">vs</span><select data-act="pair-sel" data-i="${i}" data-k="1">${pOpts(pr[1], '— wolny los —')}</select><select class="pair-cat" data-act="pair-sel" data-i="${i}" data-k="2">${cOpts}</select><button class="btn ghost xs danger" data-act="pair-del" data-i="${i}" aria-label="Usuń parę">✕</button></div>`;
 }
 
+// historia typów jednej osoby: w grze + rozliczone z przepływem monet
+function betsModal(uid) {
+  const p = P(uid); if (!p) return '<p>Brak danych.</p>';
+  const c = coinsOf(uid), mine = S.user?.id === uid;
+  const list = S.data.predictions.filter((x) => x.user_id === uid).map((pr) => ({ pr, d: D(pr.duel_id) })).filter((x) => x.d);
+  const done = list.filter((x) => x.d.status === 'done' && x.d.winner).sort((a, b) => (a.d.updated_at || '').localeCompare(b.d.updated_at || ''));
+  const open = list.filter((x) => !(x.d.status === 'done' && x.d.winner));
+  let bal = START_COINS;
+  const hist = done.map(({ pr, d }) => { const st = pr.stake || 0, win = d.winner === pr.pick; bal += win ? st : -st; return { pr, d, win, delta: win ? st : -st, bal }; }).reverse();
+  const title = (d) => `${esc(nm(P(d.p1)))} vs ${esc(nm(P(d.p2)))}`;
+  const cat = (d) => { const k = C(d.category_id); return k ? `${esc(k.emoji || '')} ${esc(k.name)}` : esc(R(d.round_id)?.name || ''); };
+  return `<h2>${mine ? 'Twoje typy' : 'Typy: ' + esc(nm(p))}</h2>
+  <div class="wallet in-modal"><div><span class="eyebrow">Wolne</span><b>${coinFmt(c.free)}</b></div><div><span class="eyebrow">W grze</span><b>${coinFmt(c.inPlay)}</b></div><div><span class="eyebrow">Razem</span><b>${coinFmt(c.total)}</b></div></div>
+  <p class="muted small">Start: ${coinFmt(START_COINS)} · trafione ${c.won} · chybione ${c.lost} · wynik ${c.total - START_COINS >= 0 ? '+' : '−'}${coinFmt(Math.abs(c.total - START_COINS))}</p>
+  ${open.length ? `<h3 class="sub-h">W grze</h3><div class="bet-list">${open.map(({ pr, d }) => `<button class="bet-row" data-act="duel" data-id="${d.id}"><div><b>${title(d)}</b><span class="muted small">${cat(d)}</span></div><div class="bet-r"><span>${coinFmt(pr.stake || 0)} na ${esc(nm(P(pr.pick)))}</span><span class="muted small">${canTipOn(d) ? 'można jeszcze zmienić' : 'czeka na wynik'}</span></div></button>`).join('')}</div>` : ''}
+  <h3 class="sub-h">Historia</h3>
+  ${hist.length ? `<div class="bet-list">${hist.map(({ pr, d, win, delta, bal }) => `<button class="bet-row" data-act="duel" data-id="${d.id}"><div><b>${title(d)}</b><span class="muted small">${cat(d)} · na ${esc(nm(P(pr.pick)))}</span></div><div class="bet-r"><span class="delta ${win ? 'plus' : 'minus'}">${win ? '+' : '−'}${coinFmt(Math.abs(delta))}</span><span class="muted small">saldo ${coinFmt(bal)}</span></div></button>`).join('')}
+    <div class="bet-row start"><div><b>Start</b></div><div class="bet-r"><span class="muted small">saldo ${coinFmt(START_COINS)}</span></div></div></div>`
+  : '<p class="muted small">Jeszcze żaden typ nie został rozliczony.</p>'}`;
+}
+
 /* ---------- modals ---------- */
 function modalHtml() {
   const m = S.modal; if (!m) return '';
@@ -500,6 +522,7 @@ function modalHtml() {
   if (m.type === 'profile-setup') body = `<h2>Jeszcze jedno</h2><p class="muted">Jak mamy cię wyświetlać?</p><form class="form" data-form="profile"><label>Nazwa<input name="full_name" required maxlength="40"></label><button class="btn btn-gold">Gotowe</button></form>`;
   if (m.type === 'duel') body = duelModal(D(m.id));
   if (m.type === 'cat') body = catModal(m.id ? C(m.id) : null);
+  if (m.type === 'bets') body = betsModal(m.id);
   if (m.type === 'cat-bulk') body = `<h2>Wklej listę kategorii</h2><p class="muted small">Każda kategoria zaczyna się od linii <code>NAZWA - opis</code> (nazwa wielkimi literami). Linijki pod nią to dalsze zasady. Możesz też oddzielać kategorie pustą linią.</p><form class="form" data-form="cat-bulk"><textarea name="txt" rows="12" data-act="bulk-preview" placeholder="KROKI - Liczymy kroki przez 3 dni.&#10;Wygrywa osoba z większą liczbą kroków.&#10;&#10;WIEŻA - Zbudujcie jak najwyższą wieżę."></textarea><div class="bulk-prev" id="bulk-prev"></div><button class="btn btn-gold">Dodaj</button></form>`;
   if (m.type === 'newpass') body = `<h2>Ustaw nowe hasło</h2><form class="form" data-form="password"><label>Nowe hasło<input name="password" type="password" minlength="6" required autocomplete="new-password"></label><button class="btn btn-gold">Zapisz</button></form>`;
   if (!body) return '';
@@ -611,6 +634,7 @@ document.addEventListener('click', async (e) => {
   if (a === 'cat-new') { S.modal = { type: 'cat' }; return render(); }
   if (a === 'cat-edit') { S.modal = { type: 'cat', id }; return render(); }
   if (a === 'cat-bulk') { S.modal = { type: 'cat-bulk' }; return render(); }
+  if (a === 'bets') { S.modal = { type: 'bets', id: id || S.user?.id }; return render(); }
   if (a === 'cat-clear') {
     const ids = S.data.categories.filter((c) => !usedCatIds().has(c.id)).map((c) => c.id);
     if (!ids.length || !confirm(`Usunąć ${plural(ids.length, 'kategorię', 'kategorie', 'kategorii')}, które nie są przypisane do żadnej walki? Tego nie da się cofnąć.`)) return;
