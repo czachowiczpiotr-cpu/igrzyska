@@ -177,3 +177,23 @@ begin
 end $$;
 revoke all on function ig_claim_placeholder() from public;
 grant execute on function ig_claim_placeholder() to authenticated;
+
+-- Migracja 2026-11-30b (monety: 1000 na start, trafiony typ = +stawka, chybiony = -stawka):
+alter table ig_predictions add column if not exists stake int not null default 0 check (stake >= 0);
+update ig_predictions set stake = 100 where stake = 0; -- typy sprzed monet liczymy po 100
+create or replace function ig_free_coins(uid uuid, skip_duel uuid) returns int
+language sql stable security definer set search_path = public as $$
+  select 1000 + coalesce(sum(case
+      when d.status = 'done' and d.winner is not null and d.winner = p.pick then p.stake
+      else -p.stake end), 0)::int
+  from ig_predictions p join ig_duels d on d.id = p.duel_id
+  where p.user_id = uid and p.duel_id <> skip_duel
+$$;
+create or replace function ig_check_stake() returns trigger language plpgsql security definer set search_path = public as $$
+begin
+  if new.stake < 1 then raise exception 'Postaw co najmniej 1 monetę.'; end if;
+  if new.stake > ig_free_coins(new.user_id, new.duel_id) then raise exception 'Nie masz tylu wolnych monet.'; end if;
+  return new;
+end $$;
+drop trigger if exists ig_check_stake on ig_predictions;
+create trigger ig_check_stake before insert or update of stake, pick on ig_predictions for each row execute function ig_check_stake();

@@ -1,4 +1,4 @@
-import { makeApi } from './api.js?v=16';
+import { makeApi } from './api.js?v=17';
 
 const api = await makeApi();
 function seenStart() { try { return localStorage.getItem('ig.seenStart') === '1'; } catch { return false; } }
@@ -29,13 +29,37 @@ const canTipOn = (d) => d && d.status !== 'done' && !d.tips_locked && d.p1 && d.
 const fmtTime = (iso) => { if (!iso) return ''; const t = new Date(iso); return t.toLocaleString('pl-PL', { weekday: 'short', day: 'numeric', month: 'numeric', hour: '2-digit', minute: '2-digit' }); };
 const toLocalInput = (iso) => { if (!iso) return ''; const t = new Date(iso); const z = (n) => String(n).padStart(2, '0'); return `${t.getFullYear()}-${z(t.getMonth() + 1)}-${z(t.getDate())}T${z(t.getHours())}:${z(t.getMinutes())}`; };
 const firstTab = () => (showR1() ? 'runda1' : 'drabinka');
+// Monety: każdy zaczyna z 1000. Trafiony typ = +stawka (wypłata x2), chybiony = -stawka, nierozstrzygnięty = stawka „w grze”.
+const START_COINS = 1000;
+function coinsOf(uid, excludeDuel) {
+  let free = START_COINS, inPlay = 0, won = 0, lost = 0;
+  for (const pr of S.data.predictions) {
+    if (pr.user_id !== uid || pr.duel_id === excludeDuel) continue;
+    const d = D(pr.duel_id), st = pr.stake || 0;
+    if (d?.status === 'done' && d.winner) { if (d.winner === pr.pick) { free += st; won++; } else { free -= st; lost++; } }
+    else { free -= st; inPlay += st; }
+  }
+  return { free, inPlay, total: free + inPlay, won, lost };
+}
+const coinFmt = (n) => `${Number(n).toLocaleString('pl-PL')} 🪙`;
 function tipRanking() {
-  const pts = {};
-  S.data.predictions.forEach((pr) => {
-    const d = D(pr.duel_id); const o = (pts[pr.user_id] ||= { hit: 0, all: 0 });
-    if (d?.status === 'done' && d.winner) { o.all++; if (d.winner === pr.pick) o.hit++; }
-  });
-  return Object.entries(pts).map(([id, o]) => ({ p: P(id), ...o })).filter((r) => r.p && r.all).sort((a, b) => b.hit - a.hit || a.all - b.all);
+  const ids = [...new Set(S.data.predictions.map((p) => p.user_id))];
+  return ids.map((id) => ({ p: P(id), ...coinsOf(id) })).filter((r) => r.p).sort((a, b) => b.total - a.total || b.won - a.won);
+}
+// przyciski typowania ze stawką
+function tipControls(d) {
+  if (!S.user) return `<button class="btn ghost full" data-act="login">Zaloguj się, żeby typować</button>`;
+  const mine = predsOf(d.id).find((p) => p.user_id === S.user.id);
+  const max = coinsOf(S.user.id, d.id).free;
+  if (max < 1 && !mine) return '<p class="muted small">Nie masz wolnych monet — poczekaj na rozstrzygnięcie innych walk.</p>';
+  const val = mine?.stake || Math.min(100, max);
+  const btn = (pid) => `<button class="btn ${mine?.pick === pid ? 'btn-gold' : 'ghost'} tip-pick" data-act="tip" data-id="${d.id}" data-pick="${pid}">${av(P(pid), 'xs')}<span>${esc(nm(P(pid)))}</span></button>`;
+  return `<div class="tip-ctl">
+    <div class="stake-row"><label class="stake-in"><input type="number" name="stake" min="1" max="${max}" step="1" value="${val}" inputmode="numeric" aria-label="Stawka"><span>🪙</span></label>
+      <span class="chips">${[50, 100, 250].filter((v) => v <= max).map((v) => `<button type="button" class="chip" data-act="stake-set" data-v="${v}">${v}</button>`).join('')}<button type="button" class="chip" data-act="stake-set" data-v="${max}">Wszystko</button></span></div>
+    <div class="tip-btns">${btn(d.p1)}${btn(d.p2)}</div>
+    <span class="muted small">${mine ? `✓ ${coinFmt(mine.stake)} na ${esc(nm(P(mine.pick)))} → trafisz: +${coinFmt(mine.stake)}` : `Masz ${coinFmt(max)} do postawienia. Kliknij, na kogo stawiasz.`}</span>
+  </div>`;
 }
 const hue = (id = '') => [...id].reduce((a, c) => (a * 31 + c.charCodeAt(0)) % 360, 7);
 const initials = (p) => (p ? (p.nickname || p.full_name).split(/\s+/).map((w) => w[0]).join('').slice(0, 2).toUpperCase() : '?');
@@ -172,7 +196,7 @@ function viewStart() {
     ['Załóż konto', 'Nazwa i hasło wystarczą, mail jest opcjonalny. Bez konta też możesz wszystko oglądać.'],
     ['1. runda', `${ps.length || 12} zawodników, pojedynki 1 na 1 w kategoriach wymyślonych przez organizatorów — od ciasta po liczbę kroków.`],
     ['Drabinka', 'Zwycięzcy 1. rundy i 2 osoby, które wrócą (jak? na razie tajemnica), grają puchar: ćwierćfinały, półfinały, finał. Przegrany odpada.'],
-    ['Typuj', `Obstaw zwycięzcę każdej walki w zakładce Typy. 1 pkt za trafienie. Typy zamykają się ${TIP_CUTOFF_MIN} min przed startem walki.`],
+    ['Obstawiaj', `Każdy dostaje ${START_COINS} monet. Stawiasz ile chcesz: trafisz — stawka wraca podwójnie, nie trafisz — przepada. Typy zamykają się ${TIP_CUTOFF_MIN} min przed startem walki.`],
     ['Dwie korony', 'Na koniec ogłaszamy Mistrza Igrzysk i Mistrza Typowania.'],
   ];
   return `
@@ -261,7 +285,7 @@ function finals(champ) {
   const top = tipRanking()[0];
   return `<section class="finals">
     <div class="champ spot"><div class="champ-glow"></div><span class="eyebrow">Mistrz Igrzysk</span>${av(champ, 'xl')}<h2>${esc(nm(champ))}</h2><p class="muted">Najlepszy z najlepszych · ${plural(record(champ.id).w, 'wygrana', 'wygrane', 'wygranych')}</p></div>
-    ${top ? `<div class="champ spot alt"><div class="champ-glow"></div><span class="eyebrow">Mistrz Typowania</span>${av(top.p, 'xl')}<h2>${esc(nm(top.p))}</h2><p class="muted">${top.hit} z ${top.all} trafionych typów</p></div>` : ''}
+    ${top ? `<div class="champ spot alt"><div class="champ-glow"></div><span class="eyebrow">Mistrz Typowania</span>${av(top.p, 'xl')}<h2>${esc(nm(top.p))}</h2><p class="muted">${coinFmt(top.total)} · ${top.won} z ${top.won + top.lost} trafionych</p></div>` : ''}
   </section>`;
 }
 
@@ -335,22 +359,23 @@ function viewTips() {
   const open = rounds().flatMap((r) => duelsOf(r.id)).filter(canTipOn);
   return `<section class="block">
     <div class="block-head"><h2>Typy</h2></div>
-    <p class="lead small">Kliknij, kto wygra. 1 punkt za trafienie. Typy zamykają się ${TIP_CUTOFF_MIN} min przed startem walki (albo gdy zamkną je admini). Na koniec ogłaszamy Mistrza Typowania.</p>
-    ${rows.length ? `<div class="typer-lead spot">${av(rows[0].p, 'md')}<div><span class="eyebrow">${champion() ? 'Mistrz Typowania' : 'Prowadzi w typowaniu'}</span><b>${esc(nm(rows[0].p))}</b></div><b class="tl-pts">${rows[0].hit} pkt</b></div>` : ''}
+    <p class="lead small">Każdy zaczyna z ${coinFmt(START_COINS)}. Wybierz stawkę i kliknij, kto wygra: trafisz — stawka wraca podwójnie, nie trafisz — przepada. Typy zamykają się ${TIP_CUTOFF_MIN} min przed startem walki. Na koniec ten z największą liczbą monet zostaje Mistrzem Typowania.</p>
+    ${S.user ? (() => { const c = coinsOf(S.user.id); return `<div class="wallet spot"><div><span class="eyebrow">Twoje monety</span><b>${coinFmt(c.free)}</b></div><div><span class="eyebrow">W grze</span><b>${coinFmt(c.inPlay)}</b></div><div><span class="eyebrow">Razem</span><b>${coinFmt(c.total)}</b></div></div>`; })() : ''}
+    ${rows.length ? `<div class="typer-lead spot">${av(rows[0].p, 'md')}<div><span class="eyebrow">${champion() ? 'Mistrz Typowania' : 'Prowadzi w typowaniu'}</span><b>${esc(nm(rows[0].p))}</b></div><b class="tl-pts">${coinFmt(rows[0].total)}</b></div>` : ''}
     <h3 class="sub-h">Do obstawienia</h3>
     ${open.length ? `<div class="grid tips-list">${open.map((d) => {
       const mine = S.user && predsOf(d.id).find((p) => p.user_id === S.user.id);
       const c = C(d.category_id), dl = tipDeadline(d);
-      const btn = (pid) => S.user ? `<button class="btn ${mine?.pick === pid ? 'btn-gold' : 'ghost'} tip-pick" data-act="tip" data-id="${d.id}" data-pick="${pid}">${av(P(pid), 'xs')}${esc(nm(P(pid)))}</button>` : '';
       return `<div class="tip-card spot">
         <div class="tc-top"><span class="eyebrow">${esc(R(d.round_id)?.name || '')}${c ? ' · ' + esc((c.emoji || '') + ' ' + c.name) : ''}</span><button class="link" data-act="duel" data-id="${d.id}">szczegóły</button></div>
-        ${S.user ? `<div class="tip-btns">${btn(d.p1)}${btn(d.p2)}</div>` : `<div class="tc-names"><b>${esc(nm(P(d.p1)))}</b><span class="muted">vs</span><b>${esc(nm(P(d.p2)))}</b></div><button class="btn ghost full" data-act="login">Zaloguj się, żeby typować</button>`}
-        <span class="muted small">${dl ? `typy do ${esc(fmtTime(dl.toISOString()))}` : 'typy otwarte do startu walki'}${mine ? ' · ✓ twój typ: ' + esc(nm(P(mine.pick))) : ''}</span>
+        ${S.user ? '' : `<div class="tc-names"><b>${esc(nm(P(d.p1)))}</b><span class="muted">vs</span><b>${esc(nm(P(d.p2)))}</b></div>`}
+        ${tipControls(d)}
+        <span class="muted small">${dl ? `typy do ${esc(fmtTime(dl.toISOString()))}` : 'typy otwarte do startu walki'}</span>
       </div>`;
     }).join('')}</div>` : '<div class="empty spot"><p class="muted">Teraz nie ma walk do obstawienia.</p></div>'}
     <h3 class="sub-h">Ranking typerów</h3>
-    ${rows.length ? `<ol class="rank">${rows.map((r, i) => `<li class="spot ${S.user?.id === r.p.id ? 'me' : ''}"><span class="rk">${i + 1}</span>${av(r.p, 'sm')}<span class="rn">${esc(nm(r.p))}</span><span class="muted">${r.hit}/${r.all}</span><b>${r.hit} pkt</b></li>`).join('')}</ol>`
-    : `<div class="empty spot"><p class="muted">Ranking pojawi się po pierwszym rozstrzygniętym pojedynku.</p></div>`}
+    ${rows.length ? `<ol class="rank">${rows.map((r, i) => `<li class="spot ${S.user?.id === r.p.id ? 'me' : ''}"><span class="rk">${i + 1}</span>${av(r.p, 'sm')}<span class="rn">${esc(nm(r.p))}</span><span class="muted small">${r.won}/${r.won + r.lost} trafionych${r.inPlay ? ` · ${coinFmt(r.inPlay)} w grze` : ''}</span><b>${coinFmt(r.total)}</b></li>`).join('')}</ol>`
+    : `<div class="empty spot"><p class="muted">Ranking pojawi się po pierwszych typach.</p></div>`}
   </section>`;
 }
 
@@ -484,7 +509,7 @@ function duelModal(d) {
   ${d.proof_url ? `<a class="proof" href="${esc(d.proof_url)}" target="_blank" rel="noopener"><img src="${esc(d.proof_url)}" alt="zdjęcie wyniku"></a>` : ''}
   ${d.p1 && d.p2 ? `<div class="tips">
     <div class="tips-head"><b>${canTipOn(d) ? 'Kto wygra?' : 'Typy'}</b>${!canTipOn(d) && d.status !== 'done' ? '<span class="muted small">typowanie zamknięte</span>' : canTipOn(d) && tipDeadline(d) ? `<span class="muted small">do ${esc(fmtTime(tipDeadline(d).toISOString()))}</span>` : ''}<span class="muted small">${plural(tot, 'typ', 'typy', 'typów')}</span></div>
-    ${canTip ? `<div class="tip-btns"><button class="btn ${mine?.pick === d.p1 ? 'btn-gold' : 'ghost'}" data-act="tip" data-id="${d.id}" data-pick="${d.p1}">${esc(nm(a))}</button><button class="btn ${mine?.pick === d.p2 ? 'btn-gold' : 'ghost'}" data-act="tip" data-id="${d.id}" data-pick="${d.p2}">${esc(nm(b))}</button></div>` : !S.user && canTipOn(d) ? `<button class="btn ghost full" data-act="login">Zaloguj się, żeby typować</button>` : ''}
+    ${canTipOn(d) ? tipControls(d) : mine ? `<p class="muted small">Twój typ: ${coinFmt(mine.stake || 0)} na ${esc(nm(P(mine.pick)))}${d.status === 'done' && d.winner ? (d.winner === mine.pick ? ` — trafiony, +${coinFmt(mine.stake || 0)}` : ' — nietrafiony') : ''}</p>` : ''}
     <div class="bar"><span style="width:${pct1}%"></span></div><div class="bar-l"><span>${esc(nm(a))} ${tot ? pct1 + '%' : ''}</span><span>${tot ? 100 - pct1 + '% ' : ''}${esc(nm(b))}</span></div>
   </div>` : ''}
   ${S.admin ? duelAdmin(d) : ''}`;
@@ -578,7 +603,15 @@ document.addEventListener('click', async (e) => {
     if (!email.includes('@')) return toast('Bez maila nie da się odzyskać hasła — napisz do Piotrka lub Olka.', 'err');
     return act(() => api.resetPassword(email), 'Wysłaliśmy link do zmiany hasła.');
   }
-  if (a === 'tip') { e.preventDefault(); return act(() => api.upsert('predictions', { duel_id: id, user_id: S.user.id, pick: t.dataset.pick }), 'Typ zapisany'); }
+  if (a === 'stake-set') { const inp = t.closest('.tip-ctl')?.querySelector('input[name=stake]'); if (inp) inp.value = t.dataset.v; return; }
+  if (a === 'tip') {
+    e.preventDefault();
+    const max = coinsOf(S.user.id, id).free;
+    const stake = Math.floor(Number(t.closest('.tip-ctl')?.querySelector('input[name=stake]')?.value || 0));
+    if (!(stake >= 1)) return toast('Wpisz stawkę (min. 1 monetę).', 'err');
+    if (stake > max) return toast(`Masz tylko ${coinFmt(max)} do postawienia.`, 'err');
+    return act(() => api.upsert('predictions', { duel_id: id, user_id: S.user.id, pick: t.dataset.pick, stake }), `Postawione: ${coinFmt(stake)} na ${nm(P(t.dataset.pick))}`);
+  }
   if (a === 'duel-del') { if (!confirm('Usunąć ten pojedynek?')) return; S.modal = null; return act(() => api.remove('duels', { id }), 'Usunięto'); }
   if (a === 'cat-del') { if (!confirm('Usunąć kategorię?')) return; S.modal = null; return act(() => api.remove('categories', { id }), 'Usunięto'); }
   if (a === 'round-del') { if (!confirm('Usunąć rundę razem ze wszystkimi jej pojedynkami?')) return; S.draft = null; return act(() => api.remove('rounds', { id }), 'Runda usunięta'); }
