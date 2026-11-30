@@ -144,3 +144,36 @@ drop policy if exists ig_proofs_upd on storage.objects;
 create policy ig_proofs_upd on storage.objects for update to authenticated using (bucket_id = 'ig-proofs' and public.ig_is_admin());
 drop policy if exists ig_proofs_del on storage.objects;
 create policy ig_proofs_del on storage.objects for delete to authenticated using (bucket_id = 'ig-proofs' and public.ig_is_admin());
+
+-- Migracja 2026-11-30 (miejsce dla zawodnika bez konta; pierwsze nowe konto je przejmuje):
+alter table ig_profiles drop constraint if exists ig_profiles_id_fkey;
+alter table ig_profiles add column if not exists placeholder boolean not null default false;
+drop policy if exists ig_profiles_ins_admin on ig_profiles;
+create policy ig_profiles_ins_admin on ig_profiles for insert with check (ig_is_admin() and placeholder);
+create or replace function ig_guard_profile() returns trigger language plpgsql as $$
+begin
+  if new.is_player is distinct from old.is_player and not ig_is_admin() and coalesce(current_setting('ig.claim', true), '') <> '1' then
+    raise exception 'Tylko admin może zmienić status zawodnika';
+  end if;
+  return new;
+end $$;
+create or replace function ig_claim_placeholder() returns text
+language plpgsql security definer set search_path = public as $$
+declare me ig_profiles; ph ig_profiles;
+begin
+  select * into me from ig_profiles where id = auth.uid();
+  if me.id is null or me.placeholder then return null; end if;
+  select * into ph from ig_profiles where placeholder order by created_at limit 1;
+  if ph.id is null or me.created_at < ph.created_at then return null; end if;
+  if exists (select 1 from ig_predictions where user_id = me.id) then return null; end if;
+  perform set_config('ig.claim', '1', true);
+  update ig_duels set p1 = me.id where p1 = ph.id;
+  update ig_duels set p2 = me.id where p2 = ph.id;
+  update ig_duels set winner = me.id where winner = ph.id;
+  update ig_predictions set pick = me.id where pick = ph.id;
+  update ig_profiles set is_player = (me.is_player or ph.is_player) where id = me.id;
+  delete from ig_profiles where id = ph.id;
+  return ph.full_name;
+end $$;
+revoke all on function ig_claim_placeholder() from public;
+grant execute on function ig_claim_placeholder() to authenticated;

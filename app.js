@@ -1,4 +1,4 @@
-import { makeApi } from './api.js?v=15';
+import { makeApi } from './api.js?v=16';
 
 const api = await makeApi();
 function seenStart() { try { return localStorage.getItem('ig.seenStart') === '1'; } catch { return false; } }
@@ -101,7 +101,11 @@ async function refresh() {
     S.me = S.user ? P(S.user.id) || null : null;
     if (S.user && !S.me && S.user.meta?.ig_full_name && !S.creatingProfile && !S.profileFailed) {
       S.creatingProfile = true;
-      try { await api.insert('profiles', { id: S.user.id, full_name: S.user.meta.ig_full_name, nickname: S.user.meta.ig_nickname || null }); S.data = await api.load(); S.me = P(S.user.id); } catch (e) { console.warn(e); S.profileFailed = true; } finally { S.creatingProfile = false; }
+      try {
+        await api.insert('profiles', { id: S.user.id, full_name: S.user.meta.ig_full_name, nickname: S.user.meta.ig_nickname || null });
+        try { const took = await api.claimPlaceholder(); if (took) setTimeout(() => toast(`Witaj! Przejmujesz miejsce „${took}” — jesteś zawodnikiem.`), 600); } catch (e) { console.warn(e); }
+        S.data = await api.load(); S.me = P(S.user.id);
+      } catch (e) { console.warn(e); S.profileFailed = true; } finally { S.creatingProfile = false; }
     }
   } catch (e) { toast('Nie udało się wczytać danych: ' + e.message, 'err'); }
   S.loading = false;
@@ -299,7 +303,7 @@ function viewPlayers() {
   const badge = { champ: '<span class="badge gold">♛ Mistrz</span>', in: '<span class="badge green">W grze</span>', baraz: '<span class="badge gold">Może wrócić</span>', out: '<span class="badge">Odpadł(a)</span>' };
   return `<section class="block">
     <div class="block-head"><h2>Zawodnicy <span class="muted">${ps.length}</span></h2></div>
-    ${ps.length ? `<div class="grid players">${ps.map(({ p, s, r }) => `<div class="pcard spot ${s}">${av(p, 'md')}<div class="pc-txt"><b>${esc(nm(p))}</b>${sub(p) ? `<small>${esc(sub(p))}</small>` : ''}</div><div class="pc-side">${badge[s]}<span class="wl">${r.w}–${r.l}</span></div></div>`).join('')}</div>`
+    ${ps.length ? `<div class="grid players">${ps.map(({ p, s, r }) => `<div class="pcard spot ${s}">${av(p, 'md')}<div class="pc-txt"><b>${esc(nm(p))}</b>${p.placeholder ? '<small>jeszcze bez konta</small>' : sub(p) ? `<small>${esc(sub(p))}</small>` : ''}</div><div class="pc-side">${badge[s]}<span class="wl">${r.w}–${r.l}</span></div></div>`).join('')}</div>`
     : `<div class="empty spot"><h3>Brak zawodników</h3><p class="muted">Admin oznacza, kto bierze udział, w panelu.</p></div>`}
     ${S.user && S.me && !S.me.is_player ? `<p class="hint">Jesteś na liście kibiców. Zawodników dodają admini.</p>` : ''}
     ${fans.length ? `<h3 class="sub-h">Kibice</h3><div class="fans">${fans.map((p) => `<span class="fan">${av(p, 'xs')}${esc(nm(p))}</span>`).join('')}</div>` : ''}
@@ -426,7 +430,9 @@ function viewAdmin() {
       ${rs.length ? rs.map((r) => `<div class="adm-row"><b>${esc(r.name)}</b><span class="muted">${plural(duelsOf(r.id).length, 'walka', 'walki', 'walk')}</span><span class="grow"></span><span class="row-gap"><button class="btn ghost xs" data-act="round-cats" data-id="${r.id}" title="Wylosuj kategorie walkom, które jeszcze ich nie mają">🎲 Kategorie</button><button class="btn ghost xs" data-act="round-start" data-id="${r.id}">▶ Start</button><button class="btn ghost xs" data-act="round-add" data-id="${r.id}">+ Walka</button><button class="btn ghost xs" data-act="round-rename" data-id="${r.id}">Nazwa</button><button class="btn ghost xs danger" data-act="round-del" data-id="${r.id}">Usuń</button></span></div>`).join('') : '<p class="muted">Brak rund.</p>'}
       <h3 class="mt">Ludzie <span class="muted">${S.data.profiles.length}</span></h3>
       <p class="muted small">Zaznacz, kto jest zawodnikiem. Reszta to kibice (mogą typować).</p>
-      ${people.map((p) => `<div class="adm-row">${av(p, 'xs')}<b>${esc(nm(p))}</b><span class="muted small">${esc(sub(p))}</span><span class="grow"></span><label class="switch"><input type="checkbox" data-act="toggle-player" data-id="${p.id}" ${p.is_player ? 'checked' : ''}><span></span></label><button class="btn ghost xs" data-act="person-rename" data-id="${p.id}" title="Zmień nazwę" aria-label="Zmień nazwę">✎</button><button class="btn ghost xs danger" data-act="person-del" data-id="${p.id}" title="Usuń profil">✕</button></div>`).join('')}
+      <form class="ph-form" data-form="placeholder"><input name="name" required maxlength="40" placeholder="Zawodnik bez konta, np. Arytmetyczny Antoni"><button class="btn ghost sm">+ Dodaj miejsce</button></form>
+      <p class="muted small">Miejsce od razu jest zawodnikiem (można je wpisać do pary). Pierwsza osoba, która założy nowe konto, automatycznie je przejmie — razem z walkami i typami.</p>
+      ${people.map((p) => `<div class="adm-row">${av(p, 'xs')}<b>${esc(nm(p))}</b>${p.placeholder ? '<span class="badge gold">czeka na konto</span>' : `<span class="muted small">${esc(sub(p))}</span>`}<span class="grow"></span><label class="switch"><input type="checkbox" data-act="toggle-player" data-id="${p.id}" ${p.is_player ? 'checked' : ''}><span></span></label><button class="btn ghost xs" data-act="person-rename" data-id="${p.id}" title="Zmień nazwę" aria-label="Zmień nazwę">✎</button><button class="btn ghost xs danger" data-act="person-del" data-id="${p.id}" title="Usuń profil">✕</button></div>`).join('')}
       ${api.mode === 'demo' ? `<h3 class="mt">Demo</h3><div class="row-gap"><button class="btn ghost sm" data-act="demo-seed">Wczytaj przykładowych ludzi i kategorie</button><button class="btn ghost sm danger" data-act="demo-reset">Wyczyść wszystko</button></div>` : ''}
     </div>
     </div>
@@ -655,6 +661,11 @@ document.addEventListener('submit', async (e) => {
       const row = { emoji: v.emoji.trim() || null, name: v.name.trim(), description: v.description.trim() || null };
       if (f.dataset.id) await api.update('categories', { id: f.dataset.id }, row); else await api.insert('categories', row);
       S.modal = null; toast('Zapisano'); await refresh();
+    }
+    if (k === 'placeholder') {
+      const name = v.name.trim(); if (!name) throw new Error('Wpisz nazwę.');
+      await api.insert('profiles', { id: crypto.randomUUID ? crypto.randomUUID() : undefined, full_name: name.slice(0, 40), is_player: true, placeholder: true });
+      f.reset(); toast(`Dodano miejsce „${name}” — czeka na konto`); await refresh();
     }
     if (k === 'cat-bulk') {
       const rows = parseCatList(v.txt);

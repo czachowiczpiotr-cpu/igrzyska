@@ -25,6 +25,7 @@ async function cloudApi(cfg) {
     async setPassword(password) { const { error } = await sb.auth.updateUser({ password }); if (error) throw new Error(plError(error.message)); },
     async signOut() { await sb.auth.signOut(); },
     async isAdmin() { const { data } = await sb.rpc('ig_is_admin'); return !!data; },
+    async claimPlaceholder() { const { data, error } = await sb.rpc('ig_claim_placeholder'); if (error) throw new Error(plError(error.message)); return data || null; },
     async uploadProof(duelId, blob) {
       const path = `${duelId}/${Date.now()}.jpg`;
       const { error } = await sb.storage.from('ig-proofs').upload(path, blob, { contentType: blob.type || 'image/jpeg', upsert: true });
@@ -121,6 +122,15 @@ function demoApi() {
     async setPassword(p) { const u = me(); if (u) { u.password = p; save(); } },
     async signOut() { db.session = null; save(); },
     async isAdmin() { return admin(); },
+    async claimPlaceholder() {
+      const T = db.tables, mine = T.profiles.find((p) => p.id === db.session); if (!mine || mine.placeholder) return null;
+      const ph = T.profiles.filter((p) => p.placeholder).sort((a, b) => a.created_at.localeCompare(b.created_at))[0];
+      if (!ph || mine.created_at < ph.created_at || T.predictions.some((p) => p.user_id === mine.id)) return null;
+      T.duels.forEach((d) => ['p1', 'p2', 'winner'].forEach((k) => d[k] === ph.id && (d[k] = mine.id)));
+      T.predictions.forEach((p) => p.pick === ph.id && (p.pick = mine.id));
+      mine.is_player = mine.is_player || ph.is_player;
+      T.profiles = T.profiles.filter((p) => p.id !== ph.id); save(); return ph.full_name;
+    },
     async uploadProof(_id, blob) {
       need(admin());
       return await new Promise((res, rej) => { const r = new FileReader(); r.onload = () => res(r.result); r.onerror = rej; r.readAsDataURL(blob); });
