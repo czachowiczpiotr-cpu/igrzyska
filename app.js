@@ -1,4 +1,4 @@
-import { makeApi } from './api.js?v=20';
+import { makeApi } from './api.js?v=22';
 
 const api = await makeApi();
 function seenStart() { try { return localStorage.getItem('ig.seenStart') === '1'; } catch { return false; } }
@@ -60,9 +60,22 @@ function tipRanking() {
   const ids = [...new Set(S.data.predictions.map((p) => p.user_id))];
   return ids.map((id) => ({ p: P(id), ...coinsOf(id) })).filter((r) => r.p).sort((a, b) => b.total - a.total || b.won - a.won);
 }
+// kto na kogo postawił
+const backers = (d, pid) => predsOf(d.id).filter((p) => p.pick === pid).sort((a, b) => (b.stake || 0) - (a.stake || 0));
+function backerStack(d, pid) {
+  const bs = backers(d, pid);
+  if (!bs.length) return '<span class="bk-none">—</span>';
+  return `<span class="bk-stack" title="${esc(bs.map((b) => `${nm(P(b.user_id))}: ${b.stake || 0}`).join(', '))}">${bs.slice(0, 5).map((b) => av(P(b.user_id), 'xxs')).join('')}${bs.length > 5 ? `<span class="bk-more">+${bs.length - 5}</span>` : ''}</span><span class="bk-sum">${coinFmt(bs.reduce((x, b) => x + (b.stake || 0), 0))}</span>`;
+}
+const backerRow = (d) => (!predsOf(d.id).length ? '' : `<div class="bk-row"><div>${backerStack(d, d.p1)}</div><div>${backerStack(d, d.p2)}</div></div>`);
+function backersBlock(d) {
+  const col = (pid) => { const bs = backers(d, pid); return `<div class="bk-col"><div class="bk-head">${av(P(pid), 'xs')}<b>${esc(nm(P(pid)))}</b><span class="muted small">${plural(bs.length, 'osoba', 'osoby', 'osób')}</span></div>
+    ${bs.length ? `<ul>${bs.map((b) => `<li class="${b.user_id === S.user?.id ? 'me' : ''}">${av(P(b.user_id), 'xxs')}<span>${esc(nm(P(b.user_id)))}</span><b>${coinFmt(b.stake || 0)}</b></li>`).join('')}</ul>` : '<p class="muted small">nikt jeszcze</p>'}</div>`; };
+  return `<div class="bk-cols">${col(d.p1)}${col(d.p2)}</div>`;
+}
 // przyciski typowania ze stawką
 function tipControls(d) {
-  if (!S.user) return `<button class="btn ghost full" data-act="login">Zaloguj się, żeby typować</button>`;
+  if (!S.user) return `${backerRow(d)}<button class="btn ghost full" data-act="login">Zaloguj się, żeby typować</button>`;
   const mine = predsOf(d.id).find((p) => p.user_id === S.user.id);
   const max = coinsOf(S.user.id, d.id).free;
   if (max < 1 && !mine) return '<p class="muted small">Nie masz wolnych monet — poczekaj na rozstrzygnięcie innych walk.</p>';
@@ -72,7 +85,8 @@ function tipControls(d) {
     <div class="stake-row"><label class="stake-in"><input type="number" name="stake" min="1" max="${max}" step="1" value="${val}" inputmode="numeric" aria-label="Stawka"><span>💰</span></label>
       <span class="chips">${[50, 100, 250].filter((v) => v <= max).map((v) => `<button type="button" class="chip" data-act="stake-set" data-v="${v}">${v}</button>`).join('')}<button type="button" class="chip" data-act="stake-set" data-v="${max}">Wszystko</button></span></div>
     <div class="tip-btns">${btn(d.p1)}${btn(d.p2)}</div>
-    <span class="muted small">${mine ? `✓ ${coinFmt(mine.stake)} na ${esc(nm(P(mine.pick)))} → trafisz: +${coinFmt(mine.stake)}` : `Masz ${coinFmt(max)} do postawienia. Kliknij, na kogo stawiasz.`}</span>
+    ${backerRow(d)}
+    <span class="muted small">${mine ? `✓ ${coinFmt(mine.stake)} na ${esc(nm(P(mine.pick)))} → trafisz: +${coinFmt(mine.stake)}` : `Masz ${coinFmt(max)} do postawienia`}</span>
   </div>`;
 }
 const hue = (id = '') => [...id].reduce((a, c) => (a * 31 + c.charCodeAt(0)) % 360, 7);
@@ -137,15 +151,17 @@ function autoStart() {
   for (const d of S.data.duels) if (d.status === 'pending' && d.starts_at && Date.now() >= new Date(d.starts_at).getTime()) { d.status = 'live'; d._autoLive = true; ch = true; }
   return ch;
 }
+function playerView() { try { return localStorage.getItem('ig.playerView') === '1'; } catch { return false; } }
 async function refresh() {
   try {
     S.data = await api.load();
     autoStart();
     S.user = await api.session();
-    S.admin = S.user ? await api.isAdmin() : false;
+    S.realAdmin = S.user ? await api.isAdmin() : false;
+    S.admin = S.realAdmin && !playerView();
     S.me = S.user ? P(S.user.id) || null : null;
-    if (S.admin) for (const d of S.data.duels.filter((x) => x._autoLive)) { delete d._autoLive; api.update('duels', { id: d.id }, { status: 'live' }).catch((e) => console.warn(e)); }
-    if (S.admin && !S.endsFilled) {
+    if (S.realAdmin) for (const d of S.data.duels.filter((x) => x._autoLive)) { delete d._autoLive; api.update('duels', { id: d.id }, { status: 'live' }).catch((e) => console.warn(e)); }
+    if (S.realAdmin && !S.endsFilled) {
       S.endsFilled = true;
       const todo = S.data.duels.filter((d) => d.category_id && !d.ends_at && d.status !== 'done' && catEnd(d.category_id));
       for (const d of todo) { try { await api.update('duels', { id: d.id }, { ends_at: catEnd(d.category_id).toISOString() }); } catch (e) { console.warn(e); } }
@@ -194,7 +210,7 @@ function header() {
     <a class="brand" href="#/start" title="Strona startowa"><span class="brand-mark">◆</span><span class="brand-word">IGRZYSKA</span></a>
     <nav class="nav">${nav.map(([k, l]) => `<a href="#/${k}" class="${S.route === k ? 'on' : ''}">${l}${k === 'admin' ? ' <i class="dot-admin"></i>' : ''}</a>`).join('')}</nav>
     <div class="who">${S.user
-      ? `<a class="chip-me" href="#/profil">${av(S.me, 'sm')}<span>${esc(nm(S.me))}</span></a>`
+      ? `${S.realAdmin ? `<button class="view-toggle ${S.admin ? 'adm' : ''}" data-act="view-toggle" title="Przełącz widok">${S.admin ? '🛠 Admin' : '👀 Gracz'}</button>` : ''}<a class="chip-me" href="#/profil">${av(S.me, 'sm')}<span>${esc(nm(S.me))}</span></a>`
       : `<button class="btn btn-gold sm" data-act="login">Zaloguj się</button>`}</div>
   </header>${api.mode === 'demo' ? `<div class="demo-bar">Tryb demo — dane zapisują się tylko w tej przeglądarce.</div>` : ''}`;
 }
@@ -398,7 +414,7 @@ function viewTips() {
         <div class="tc-top"><span class="eyebrow">${esc(R(d.round_id)?.name || '')}${c ? ' · ' + esc((c.emoji || '') + ' ' + c.name) : ''}</span><button class="link" data-act="duel" data-id="${d.id}">szczegóły</button></div>
         ${S.user ? '' : `<div class="tc-names"><b>${esc(nm(P(d.p1)))}</b><span class="muted">vs</span><b>${esc(nm(P(d.p2)))}</b></div>`}
         ${tipControls(d)}
-        <span class="muted small">${dl ? `typy do ${esc(fmtTime(dl.toISOString()))}` : 'brak terminu w zasadach — typy otwarte, dopóki admin nie ustawi końca'}</span>
+        ${dl ? `<span class="muted small">typy do ${esc(fmtTime(dl.toISOString()))}</span>` : ''}
       </div>`;
     }).join('')}</div>` : '<div class="empty spot"><p class="muted">Teraz nie ma walk do obstawienia.</p></div>'}
     <h3 class="sub-h">Ranking typerów</h3>
@@ -562,6 +578,7 @@ function duelModal(d) {
     <div class="tips-head"><b>${canTipOn(d) ? 'Kto wygra?' : 'Typy'}</b>${!canTipOn(d) && d.status !== 'done' ? '<span class="muted small">typowanie zamknięte</span>' : canTipOn(d) && tipDeadline(d) ? `<span class="muted small">do ${esc(fmtTime(tipDeadline(d).toISOString()))}</span>` : ''}<span class="muted small">${plural(tot, 'typ', 'typy', 'typów')}</span></div>
     ${canTipOn(d) ? tipControls(d) : mine ? `<p class="muted small">Twój typ: ${coinFmt(mine.stake || 0)} na ${esc(nm(P(mine.pick)))}${d.status === 'done' && d.winner ? (d.winner === mine.pick ? ` — trafiony, +${coinFmt(mine.stake || 0)}` : ' — nietrafiony') : ''}</p>` : ''}
     <div class="bar"><span style="width:${pct1}%"></span></div><div class="bar-l"><span>${esc(nm(a))} ${tot ? pct1 + '%' : ''}</span><span>${tot ? 100 - pct1 + '% ' : ''}${esc(nm(b))}</span></div>
+    ${tot ? backersBlock(d) : ''}
   </div>` : ''}
   ${S.admin ? duelAdmin(d) : ''}`;
 }
@@ -570,21 +587,27 @@ function duelAdmin(d) {
   const opts = (sel) => `<option value="">— brak —</option>` + players().map((p) => `<option value="${p.id}" ${sel === p.id ? 'selected' : ''}>${esc(nm(p))}</option>`).join('');
   const used = usedCatIds();
   const catOpts = `<option value="">— brak —</option>` + [...S.data.categories].sort((x, y) => x.name.localeCompare(y.name, 'pl')).map((c) => `<option value="${c.id}" ${d.category_id === c.id ? 'selected' : ''}>${esc((c.emoji || '') + ' ' + c.name)}${used.has(c.id) && c.id !== d.category_id ? ' (użyta)' : ''}</option>`).join('');
-  return `<details class="adm" ${d.status !== 'done' ? 'open' : ''}><summary>Moderacja <i class="dot-admin"></i></summary>
+  const needsSetup = !d.p1 || !d.p2 || !d.category_id;
+  const a = P(d.p1), b = P(d.p2);
+  const endVal = d.ends_at ? toLocalInput(d.ends_at).slice(0, 10) : catEnd(d.category_id) ? toLocalInput(catEnd(d.category_id).toISOString()).slice(0, 10) : '';
+  return `<details class="adm" open><summary>Wynik i terminy <i class="dot-admin"></i></summary>
   <form class="form" data-form="duel" data-id="${d.id}">
     <div class="seg full">${[['pending', 'Oczekuje'], ['live', 'Trwa'], ['done', 'Zakończony']].map(([k, l]) => `<label class="${d.status === k ? 'on' : ''}"><input type="radio" name="status" value="${k}" ${d.status === k ? 'checked' : ''}>${l}</label>`).join('')}</div>
-    <div class="two"><label>Zawodnik 1<select name="p1">${opts(d.p1)}</select></label><label>Zawodnik 2<select name="p2">${opts(d.p2)}</select></label></div>
-    <div class="two"><label>Wynik 1<input name="score1" maxlength="30" value="${esc(d.score1 || '')}" placeholder="np. 12 430 kroków"></label><label>Wynik 2<input name="score2" maxlength="30" value="${esc(d.score2 || '')}"></label></div>
-    <label>Zwycięzca<select name="winner"><option value="">— jeszcze nie —</option>${[d.p1, d.p2].filter(Boolean).map((id) => `<option value="${id}" ${d.winner === id ? 'selected' : ''}>${esc(nm(P(id)))}</option>`).join('')}</select></label>
-    <div class="two cat-row"><label>Kategoria<select name="category_id" id="cat-sel">${catOpts}</select></label><button type="button" class="btn ghost" data-act="roll-cat">🎲 Losuj</button></div>
-    <label>…albo wpisz konkurencję <span class="muted">(np. wylosowaną wcześniej — doda się do listy kategorii)</span><input name="new_cat" maxlength="80" placeholder="np. 🎂 Kto upiecze lepsze ciasto"></label>
-    <label class="check"><input type="checkbox" name="tips_locked" ${d.tips_locked ? 'checked' : ''}> Zamknij typowanie</label>
-    <div class="two"><label>Start<input type="date" name="starts_at" value="${d.starts_at ? toLocalInput(d.starts_at).slice(0, 10) : ''}"></label><label>Koniec<input type="date" name="ends_at" value="${d.ends_at ? toLocalInput(d.ends_at).slice(0, 10) : catEnd(d.category_id) ? toLocalInput(catEnd(d.category_id).toISOString()).slice(0, 10) : ''}"></label></div>
-    <label>Gdzie / dopisek<input name="when_at" maxlength="40" value="${esc(d.when_at || '')}" placeholder="np. u Olka"></label>
-    <label>Zdjęcie do wyniku <span class="muted">(opcjonalnie, np. screen)</span><input type="file" name="proof" accept="image/*"></label>
+    ${d.p1 && d.p2 ? `<div class="lbl">Kto wygrał?<div class="seg full win-seg">${[['', '— jeszcze nie —'], [d.p1, nm(a)], [d.p2, nm(b)]].map(([v, l]) => `<label class="${(d.winner || '') === v ? 'on' : ''}"><input type="radio" name="winner" value="${v}" ${(d.winner || '') === v ? 'checked' : ''}>${esc(l)}</label>`).join('')}</div></div>
+    <div class="two"><label>Wynik: ${esc(nm(a))}<input name="score1" maxlength="30" value="${esc(d.score1 || '')}" placeholder="np. 12 430 kroków"></label><label>Wynik: ${esc(nm(b))}<input name="score2" maxlength="30" value="${esc(d.score2 || '')}"></label></div>` : '<input type="hidden" name="winner" value=""><input type="hidden" name="score1" value=""><input type="hidden" name="score2" value="">'}
+    <label>Dowód <span class="muted">(zdjęcie / screen, opcjonalnie)</span><input type="file" name="proof" accept="image/*"></label>
     ${d.proof_url ? `<div class="proof-row"><img src="${esc(d.proof_url)}" alt=""><label class="check"><input type="checkbox" name="remove_proof"> Usuń zdjęcie</label></div>` : ''}
     <label>Notatka<textarea name="note" rows="2" maxlength="300">${esc(d.note || '')}</textarea></label>
-    <div class="row-gap"><button class="btn btn-gold">Zapisz</button><button type="button" class="btn ghost danger" data-act="duel-del" data-id="${d.id}">Usuń pojedynek</button></div>
+    <div class="two"><label>Start<input type="date" name="starts_at" value="${d.starts_at ? toLocalInput(d.starts_at).slice(0, 10) : ''}"></label><label>Koniec<input type="date" name="ends_at" value="${endVal}"></label></div>
+    <details class="adm-sub" ${needsSetup ? 'open' : ''}><summary>⚙ Ustawienia walki</summary>
+      <div class="two"><label>Zawodnik 1<select name="p1">${opts(d.p1)}</select></label><label>Zawodnik 2<select name="p2">${opts(d.p2)}</select></label></div>
+      <div class="two cat-row"><label>Kategoria<select name="category_id" id="cat-sel">${catOpts}</select></label><button type="button" class="btn ghost" data-act="roll-cat">🎲 Losuj</button></div>
+      <label>…albo wpisz konkurencję<input name="new_cat" maxlength="80" placeholder="np. 🎂 Kto upiecze lepsze ciasto"></label>
+      <label>Gdzie / dopisek<input name="when_at" maxlength="40" value="${esc(d.when_at || '')}" placeholder="np. u Olka"></label>
+      <label class="check"><input type="checkbox" name="tips_locked" ${d.tips_locked ? 'checked' : ''}> Zamknij typowanie</label>
+      <button type="button" class="btn ghost danger sm" data-act="duel-del" data-id="${d.id}">Usuń pojedynek</button>
+    </details>
+    <button class="btn btn-gold">Zapisz</button>
   </form></details>`;
 }
 
@@ -643,6 +666,11 @@ document.addEventListener('click', async (e) => {
   if (a === 'cat-new') { S.modal = { type: 'cat' }; return render(); }
   if (a === 'cat-edit') { S.modal = { type: 'cat', id }; return render(); }
   if (a === 'cat-bulk') { S.modal = { type: 'cat-bulk' }; return render(); }
+  if (a === 'view-toggle') {
+    const toPlayer = S.admin; try { localStorage.setItem('ig.playerView', toPlayer ? '1' : '0'); } catch {}
+    S.admin = S.realAdmin && !toPlayer; S.draft = null; render();
+    return toast(toPlayer ? 'Widok gracza — widzisz stronę jak inni' : 'Widok admina');
+  }
   if (a === 'bets') { S.modal = { type: 'bets', id: id || S.user?.id }; return render(); }
   if (a === 'cat-clear') {
     const ids = S.data.categories.filter((c) => !usedCatIds().has(c.id)).map((c) => c.id);
@@ -767,6 +795,7 @@ document.addEventListener('submit', async (e) => {
         const ex = S.data.categories.find((c) => c.name.trim().toLowerCase() === nc.name.toLowerCase());
         patch.category_id = ex ? ex.id : (await api.insert('categories', nc))[0].id;
       }
+      if (patch.winner && patch.status !== 'done' && patch.winner !== D(f.dataset.id)?.winner) patch.status = 'done'; // wybrany zwycięzca = koniec walki
       if (patch.status === 'done' && !patch.winner) throw new Error('Wybierz zwycięzcę, żeby zakończyć pojedynek.');
       { const e = v.ends_at ? new Date(v.ends_at + 'T23:59') : catEnd(patch.category_id); patch.ends_at = e ? e.toISOString() : null; }
       if (patch.status === 'pending' && patch.starts_at && Date.now() >= new Date(patch.starts_at).getTime()) patch.status = 'live';
@@ -916,7 +945,7 @@ function rollCategory() {
 
 /* ---------- start ---------- */
 api.onChange(() => refresh());
-setInterval(() => { if (S.loading) return; if (autoStart() && S.admin) { refresh(); return; } if (!S.modal) safeRender(); }, 30000);
+setInterval(() => { if (S.loading) return; if (autoStart() && S.realAdmin) { refresh(); return; } if (!S.modal) safeRender(); }, 30000);
 api.onAuth((ev) => { if (ev === 'PASSWORD_RECOVERY') { S.modal = { type: 'newpass' }; render(); } else if (ev === 'SIGNED_IN' || ev === 'SIGNED_OUT') refresh(); });
 render();
 refresh();
