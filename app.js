@@ -1,4 +1,4 @@
-import { makeApi } from './api.js?v=19';
+import { makeApi } from './api.js?v=20';
 
 const api = await makeApi();
 function seenStart() { try { return localStorage.getItem('ig.seenStart') === '1'; } catch { return false; } }
@@ -131,12 +131,20 @@ function nextDuel() {
 }
 
 /* ---------- data ---------- */
+// walka „Oczekuje” z datą startu w przeszłości = „Trwa” (admin zapisuje to w bazie)
+function autoStart() {
+  let ch = false;
+  for (const d of S.data.duels) if (d.status === 'pending' && d.starts_at && Date.now() >= new Date(d.starts_at).getTime()) { d.status = 'live'; d._autoLive = true; ch = true; }
+  return ch;
+}
 async function refresh() {
   try {
     S.data = await api.load();
+    autoStart();
     S.user = await api.session();
     S.admin = S.user ? await api.isAdmin() : false;
     S.me = S.user ? P(S.user.id) || null : null;
+    if (S.admin) for (const d of S.data.duels.filter((x) => x._autoLive)) { delete d._autoLive; api.update('duels', { id: d.id }, { status: 'live' }).catch((e) => console.warn(e)); }
     if (S.admin && !S.endsFilled) {
       S.endsFilled = true;
       const todo = S.data.duels.filter((d) => d.category_id && !d.ends_at && d.status !== 'done' && catEnd(d.category_id));
@@ -200,7 +208,7 @@ function duelMini(d, labels = []) {
   return `<button class="duel-mini spot ${d.status}" data-act="duel" data-id="${d.id}">
     ${row(a, d.p1, d.score1, labels[0])}${row(b, d.p2, d.score2, labels[1])}
     <div class="dm-foot">${isBye(d) && d.status === 'done' ? '<span class="muted">Awans bez walki</span>' : !d.p1 && !d.p2 ? `<span class="muted">${S.admin ? 'kliknij, żeby wpisać osoby' : 'czeka na zawodników'}</span>` : c ? `<span class="cat-chip">${esc(c.emoji || '•')} ${esc(c.name)}</span>` : '<span class="muted">Kategoria: ?</span>'}
-    ${d.proof_url ? '<span title="jest zdjęcie">📷</span>' : ''}${d.status === 'live' ? '<span class="live-tag">TRWA</span>' : d.status !== 'done' && d.ends_at ? `<span class="muted">do ${esc(fmtDay(d.ends_at))}</span>` : d.status === 'pending' && d.when_at ? `<span class="muted">${esc(d.when_at)}</span>` : ''}</div>
+    ${d.proof_url ? '<span title="jest zdjęcie">📷</span>' : ''}${d.status === 'live' ? '<span class="live-tag">TRWA</span>' : d.status === 'pending' && d.starts_at ? `<span class="muted">start ${esc(fmtDay(d.starts_at))}</span>` : d.status !== 'done' && d.ends_at ? `<span class="muted">do ${esc(fmtDay(d.ends_at))}</span>` : d.status === 'pending' && d.when_at ? `<span class="muted">${esc(d.when_at)}</span>` : ''}</div>
   </button>`;
 }
 
@@ -312,7 +320,7 @@ function finals(champ) {
 function featured(d) {
   const a = P(d.p1), b = P(d.p2), c = C(d.category_id), r = R(d.round_id);
   return `<section class="featured spot ${d.status}" data-act="duel" data-id="${d.id}" role="button" tabindex="0">
-    <div class="ft-top"><span class="eyebrow">${d.status === 'live' ? '<span class="live-tag">TRWA</span>' : 'Czeka'} · ${esc(r?.name || '')}</span><span class="muted small">${d.ends_at ? 'koniec ' + esc(fmtDay(d.ends_at)) : esc(d.when_at || '')}</span></div>
+    <div class="ft-top"><span class="eyebrow">${d.status === 'live' ? '<span class="live-tag">TRWA</span>' : 'Czeka'} · ${esc(r?.name || '')}</span><span class="muted small">${d.status === 'pending' && d.starts_at ? 'start ' + esc(fmtDay(d.starts_at)) : d.ends_at ? 'koniec ' + esc(fmtDay(d.ends_at)) : esc(d.when_at || '')}</span></div>
     <div class="vs">
       <div class="vs-side">${av(a, 'lg')}<b>${esc(nm(a))}</b><small>${esc(sub(a))}</small></div>
       <div class="vs-mid"><span>VS</span></div>
@@ -571,7 +579,8 @@ function duelAdmin(d) {
     <div class="two cat-row"><label>Kategoria<select name="category_id" id="cat-sel">${catOpts}</select></label><button type="button" class="btn ghost" data-act="roll-cat">🎲 Losuj</button></div>
     <label>…albo wpisz konkurencję <span class="muted">(np. wylosowaną wcześniej — doda się do listy kategorii)</span><input name="new_cat" maxlength="80" placeholder="np. 🎂 Kto upiecze lepsze ciasto"></label>
     <label class="check"><input type="checkbox" name="tips_locked" ${d.tips_locked ? 'checked' : ''}> Zamknij typowanie</label>
-    <div class="two"><label>Koniec wyzwania <span class="muted">(typy zamkną się ${TIP_CUTOFF_DAYS} dni wcześniej; puste = z zasad kategorii${catEnd(d.category_id) ? ': ' + esc(fmtDay(catEnd(d.category_id).toISOString())) : ''})</span><input type="date" name="ends_at" value="${d.ends_at ? toLocalInput(d.ends_at).slice(0, 10) : ''}"></label><label>Gdzie / dopisek<input name="when_at" maxlength="40" value="${esc(d.when_at || '')}" placeholder="np. u Olka"></label></div>
+    <div class="two"><label>Start<input type="date" name="starts_at" value="${d.starts_at ? toLocalInput(d.starts_at).slice(0, 10) : ''}"></label><label>Koniec<input type="date" name="ends_at" value="${d.ends_at ? toLocalInput(d.ends_at).slice(0, 10) : catEnd(d.category_id) ? toLocalInput(catEnd(d.category_id).toISOString()).slice(0, 10) : ''}"></label></div>
+    <label>Gdzie / dopisek<input name="when_at" maxlength="40" value="${esc(d.when_at || '')}" placeholder="np. u Olka"></label>
     <label>Zdjęcie do wyniku <span class="muted">(opcjonalnie, np. screen)</span><input type="file" name="proof" accept="image/*"></label>
     ${d.proof_url ? `<div class="proof-row"><img src="${esc(d.proof_url)}" alt=""><label class="check"><input type="checkbox" name="remove_proof"> Usuń zdjęcie</label></div>` : ''}
     <label>Notatka<textarea name="note" rows="2" maxlength="300">${esc(d.note || '')}</textarea></label>
@@ -751,7 +760,7 @@ document.addEventListener('submit', async (e) => {
     }
     if (k === 'duel') {
       const n = (x) => x || null;
-      const patch = { status: v.status, p1: n(v.p1), p2: n(v.p2), score1: n(v.score1.trim()), score2: n(v.score2.trim()), winner: n(v.winner), category_id: n(v.category_id), when_at: n(v.when_at.trim()), ends_at: null, note: n(v.note.trim()), tips_locked: !!v.tips_locked, updated_at: new Date().toISOString() };
+      const patch = { status: v.status, p1: n(v.p1), p2: n(v.p2), score1: n(v.score1.trim()), score2: n(v.score2.trim()), winner: n(v.winner), category_id: n(v.category_id), when_at: n(v.when_at.trim()), ends_at: null, starts_at: v.starts_at ? new Date(v.starts_at + 'T00:00').toISOString() : null, note: n(v.note.trim()), tips_locked: !!v.tips_locked, updated_at: new Date().toISOString() };
       if (patch.winner && ![patch.p1, patch.p2].includes(patch.winner)) patch.winner = null;
       if (v.new_cat?.trim()) {
         const nc = parseCatLine(v.new_cat.trim());
@@ -760,6 +769,7 @@ document.addEventListener('submit', async (e) => {
       }
       if (patch.status === 'done' && !patch.winner) throw new Error('Wybierz zwycięzcę, żeby zakończyć pojedynek.');
       { const e = v.ends_at ? new Date(v.ends_at + 'T23:59') : catEnd(patch.category_id); patch.ends_at = e ? e.toISOString() : null; }
+      if (patch.status === 'pending' && patch.starts_at && Date.now() >= new Date(patch.starts_at).getTime()) patch.status = 'live';
       if (v.remove_proof) patch.proof_url = null;
       if (v.proof && v.proof.size) { toast('Wysyłam zdjęcie…'); patch.proof_url = await api.uploadProof(f.dataset.id, await shrinkImage(v.proof)); }
       const old = { ...D(f.dataset.id) };
@@ -906,7 +916,7 @@ function rollCategory() {
 
 /* ---------- start ---------- */
 api.onChange(() => refresh());
-setInterval(() => { if (!S.modal && !S.loading) safeRender(); }, 30000);
+setInterval(() => { if (S.loading) return; if (autoStart() && S.admin) { refresh(); return; } if (!S.modal) safeRender(); }, 30000);
 api.onAuth((ev) => { if (ev === 'PASSWORD_RECOVERY') { S.modal = { type: 'newpass' }; render(); } else if (ev === 'SIGNED_IN' || ev === 'SIGNED_OUT') refresh(); });
 render();
 refresh();
